@@ -547,6 +547,22 @@ fn percent_decode(s: &str) -> Vec<u8> {
 
 pub type Files = BTreeMap<String, Arc<FileData>>;
 
+pub(crate) fn files_from_json(v: &Value) -> Files {
+    v.as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, f)| Some((k.clone(), Arc::new(serde_json::from_value(f.clone()).ok()?))))
+        .collect()
+}
+
+pub(crate) fn files_to_json(files: &Files) -> Value {
+    let entries: Map<String, Value> = files
+        .iter()
+        .filter_map(|(id, f)| Some((id.clone(), serde_json::to_value(&**f).ok()?)))
+        .collect();
+    Value::Object(entries)
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
     pub elements: Vec<Arc<Element>>,
@@ -579,26 +595,19 @@ impl Scene {
         if elements.is_empty() && !raw.is_empty() && raw.iter().any(|e| e["isDeleted"] != true) {
             return Err(not_a_drawing().into());
         }
-        let files = v["files"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(k, f)| {
-                Some((k.clone(), Arc::new(serde_json::from_value(f.clone()).ok()?)))
-            })
-            .collect();
+        let files = files_from_json(&v["files"]);
         let app_state = v["appState"].as_object().cloned().unwrap_or_default();
         Ok(Scene { elements, files, app_state })
     }
 
     fn files_json(&self) -> Value {
-        let used: Map<String, Value> = self
+        let used: Files = self
             .elements
             .iter()
             .filter_map(|e| e.file_id.as_ref())
-            .filter_map(|id| Some((id.clone(), serde_json::to_value(&**self.files.get(id)?).ok()?)))
+            .filter_map(|id| Some((id.clone(), self.files.get(id)?.clone())))
             .collect();
-        Value::Object(used)
+        files_to_json(&used)
     }
 
     pub fn to_file(&self) -> String {
