@@ -67,7 +67,8 @@ fn same_item(a: &Item, b: &Item) -> bool {
         })
 }
 
-/// Rewrites `file_id`s when `existing` already maps the same key to different data.
+/// Rewrites `file_id`s when `existing` already maps the same key to different data,
+/// and shares `Arc<FileData>` when an identical payload is already in `existing`.
 fn resolve_file_conflicts(elements: &mut [Arc<Element>], files: &mut Files, existing: &Files) {
     let mut remapped: HashMap<String, String> = HashMap::new();
     for e in elements.iter_mut() {
@@ -75,6 +76,7 @@ fn resolve_file_conflicts(elements: &mut [Arc<Element>], files: &mut Files, exis
         let Some(file) = files.get(&id).cloned() else { continue };
         let Some(other) = existing.get(&id) else { continue };
         if same_file(&file, other) {
+            files.insert(id, other.clone());
             continue;
         }
         let next = remapped.entry(id).or_insert_with(|| {
@@ -89,6 +91,22 @@ fn resolve_file_conflicts(elements: &mut [Arc<Element>], files: &mut Files, exis
     }
     for old in remapped.keys() {
         files.remove(old);
+    }
+}
+
+/// Shares `Arc<FileData>` entries with matching `(mime_type, data_url)` payloads.
+fn share_files(files: &mut Files, known: &Files) {
+    if files.is_empty() || known.is_empty() {
+        return;
+    }
+    let by_content: HashMap<(&str, &str), &Arc<FileData>> =
+        known.values().map(|f| ((f.mime_type.as_str(), f.data_url.as_str()), f)).collect();
+    for f in files.values_mut() {
+        if let Some(shared) = by_content.get(&(f.mime_type.as_str(), f.data_url.as_str()))
+            && !Arc::ptr_eq(f, shared)
+        {
+            *f = (*shared).clone();
+        }
     }
 }
 
@@ -119,15 +137,17 @@ fn not_a_library() -> String {
 
 /// Reads a library. What has no name in it is left without one.
 pub fn parse(text: &str) -> Result<Vec<Item>, String> {
-    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{} ({e})", not_a_library()))?;
-    read_items(&v)
+    let mut v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{} ({e})", not_a_library()))?;
+    read_items(&mut v)
 }
 
-fn read_items(v: &Value) -> Result<Vec<Item>, String> {
+fn read_items(v: &mut Value) -> Result<Vec<Item>, String> {
+    if v["type"] != ENDING {
+        return Err(not_a_library());
+    }
+    let all_files = files_from_json(&mut v["files"]);
     // the first version had only lists of elements
-    let list = v["libraryItems"].as_array().or_else(|| v["library"].as_array());
-    let list = list.filter(|_| v["type"] == ENDING).ok_or_else(not_a_library)?;
-    let all_files = files_from_json(&v["files"]);
+    let list = v["libraryItems"].as_array().or_else(|| v["library"].as_array()).ok_or_else(not_a_library)?;
     let mut seen = HashSet::new();
     let items = list.iter().filter_map(|i| {
         let raw = i.as_array().or_else(|| i["elements"].as_array())?;
@@ -225,7 +245,7 @@ impl Store {
             }
             let read = std::fs::read_to_string(&path).map_err(|e| e.to_string());
             let read = read.and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()));
-            let items = read.and_then(|v| Ok((read_items(&v)?, v["from"].clone())));
+            let items = read.and_then(|mut v| Ok((read_items(&mut v)?, v["from"].take())));
             let is_own = path.file_stem().is_some_and(|n| n == "personal");
             match items {
                 Ok((items, _)) if is_own => own.items = items,
@@ -248,7 +268,17 @@ impl Store {
             }
         }
         others.sort_by_key(|s| std::cmp::Reverse(s.origin.as_ref().map(|o| o.added)));
-        Store { dir, shelves: std::iter::once(own).chain(others).collect() }
+        let mut store = Store { dir, shelves: std::iter::once(own).chain(others).collect() };
+        let mut known_files = Files::new();
+        for shelf in &mut store.shelves {
+            for item in &mut shelf.items {
+                if !item.files.is_empty() {
+                    share_files(&mut item.files, &known_files);
+                    known_files.extend(item.files.iter().map(|(k, v)| (k.clone(), v.clone())));
+                }
+            }
+        }
+        store
     }
 
     fn items(&self) -> impl Iterator<Item = &Item> {
@@ -379,6 +409,14 @@ impl Library {
         }
     }
 
+    /// Closes the panel and drops cached thumbnail textures.
+    pub fn close(&mut self) {
+        self.open = false;
+        self.naming = None;
+        self.held = None;
+        self.pictures.clear();
+    }
+
     /// Whether something's being typed or dragged here. Esc takes the focus away before the app hears of it.
     pub fn busy(&self) -> bool {
         self.open && (self.naming.is_some() || self.held.is_some() || self.searching)
@@ -441,6 +479,7 @@ impl Library {
             if !i.files.is_empty() {
                 let mut elements = (*i.elements).clone();
                 resolve_file_conflicts(&mut elements, &mut i.files, &known_files);
+                share_files(&mut i.files, &known_files);
                 i.elements = Arc::new(elements);
                 known_files.extend(i.files.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
@@ -520,9 +559,11 @@ impl App {
 
     /// Opens or closes the panel. It's where the slides are, so it's one or the other.
     pub fn toggle_library(&mut self) {
-        self.library.open = !self.library.open;
-        self.library.naming = None;
         if self.library.open {
+            self.library.close();
+        } else {
+            self.library.open = true;
+            self.library.naming = None;
             self.slides.open = false;
         }
     }
@@ -555,6 +596,7 @@ impl App {
         if !files.is_empty() {
             let existing = store.all_files(None);
             resolve_file_conflicts(&mut elements, &mut files, &existing);
+            share_files(&mut files, &existing);
         }
         let own = &store.shelves[0].items;
         let number = |n: usize| fill_plain("app.item", "Item {number}", &[("number", &n.to_string())]);
@@ -626,6 +668,7 @@ impl App {
             if !i.files.is_empty() {
                 let mut elements = (*i.elements).clone();
                 resolve_file_conflicts(&mut elements, &mut i.files, &known_files);
+                share_files(&mut i.files, &known_files);
                 i.elements = Arc::new(elements);
                 known_files.extend(i.files.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
@@ -1108,7 +1151,7 @@ mod tests {
 
     #[test]
     fn several_are_put_beside_each_other() {
-        let one = |s: Vec<Value>| read_items(&json!({ "type": "excalidrawlib", "library": [s] })).unwrap().remove(0);
+        let one = |s: Vec<Value>| read_items(&mut json!({ "type": "excalidrawlib", "library": [s] })).unwrap().remove(0);
         let items = [one(vec![shape("a", 500.0, 500.0)]), one(vec![shape("a", -90.0, 0.0), shape("b", 60.0, 0.0)]), one(vec![shape("a", 7.0, 7.0)])];
         let all = arrange(&items.iter().collect::<Vec<_>>(), &Files::new()).0;
         let ids: HashSet<_> = all.iter().map(|e| e.id.clone()).collect();
@@ -1211,6 +1254,26 @@ mod tests {
         assert_ne!(f1, f2);
         assert_eq!(merged[f1].data_url, red.data_url);
         assert_eq!(merged[f2].data_url, blue.data_url);
+
+        // Identical image payloads under different keys share a single Arc inside Store.
+        let dup_lib = json!({
+            "type": "excalidrawlib",
+            "version": 2,
+            "libraryItems": [
+                { "id": "d1", "status": "unpublished", "name": "R1", "elements": [image_el("a", "k1")] },
+                { "id": "d2", "status": "unpublished", "name": "R2", "elements": [image_el("b", "k2")] },
+            ],
+            "files": {
+                "k1": { "id": "k1", "mimeType": "image/png", "dataURL": red.data_url, "created": 1 },
+                "k2": { "id": "k2", "mimeType": "image/png", "dataURL": red.data_url, "created": 2 },
+            }
+        });
+        let dup_dir = folder();
+        std::fs::create_dir_all(&dup_dir).unwrap();
+        std::fs::write(dup_dir.join("personal.excalidrawlib"), dup_lib.to_string()).unwrap();
+        let dup_store = Store::read(Some(dup_dir.clone()));
+        assert!(Arc::ptr_eq(&dup_store.get("d1").unwrap().files["k1"], &dup_store.get("d2").unwrap().files["k2"]));
+        std::fs::remove_dir_all(&dup_dir).unwrap();
     }
 
     /// Reads all the public libraries, if they've been downloaded to a folder.

@@ -156,7 +156,9 @@ impl App {
     /// Opens or closes the panel. It's where the library is, so it's one or the other.
     pub fn toggle_slides(&mut self) {
         self.slides.open = !self.slides.open;
-        self.library.open &= !self.slides.open;
+        if self.slides.open {
+            self.library.close();
+        }
     }
 
     /// Starts the presentation, at the slide that's selected or has what's selected in it.
@@ -170,7 +172,7 @@ impl App {
         let Some(first) = slides.first() else {
             // the panel says how to make them
             (self.slides.open, self.prefs.zen, self.view) = (true, false, false);
-            self.library.open = false;
+            self.library.close();
             return;
         };
         let selected = self.ed.selection();

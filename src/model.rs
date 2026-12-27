@@ -547,11 +547,12 @@ fn percent_decode(s: &str) -> Vec<u8> {
 
 pub type Files = BTreeMap<String, Arc<FileData>>;
 
-pub(crate) fn files_from_json(v: &Value) -> Files {
-    v.as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(k, f)| Some((k.clone(), Arc::new(serde_json::from_value(f.clone()).ok()?))))
+pub(crate) fn files_from_json(v: &mut Value) -> Files {
+    let Value::Object(map) = v.take() else {
+        return Files::new();
+    };
+    map.into_iter()
+        .filter_map(|(k, f)| Some((k, Arc::new(serde_json::from_value(f).ok()?))))
         .collect()
 }
 
@@ -577,7 +578,7 @@ fn not_a_drawing() -> &'static str {
 impl Scene {
     /// Parses a file, a clipboard payload or a library's worth of elements.
     pub fn parse(text: &str) -> Result<Scene, String> {
-        let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        let mut v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
             .map_err(|e| format!("{} ({e})", not_a_drawing()))?;
         let known = v["type"].as_str().is_some_and(|t| {
             matches!(t, "excalidraw" | "excalidraw/clipboard" | "excalidraw-api/clipboard")
@@ -585,6 +586,7 @@ impl Scene {
         if !known {
             return Err(not_a_drawing().into());
         }
+        let files = files_from_json(&mut v["files"]);
         let raw = v["elements"].as_array().ok_or_else(not_a_drawing)?;
         let elements = raw
             .iter()
@@ -595,8 +597,10 @@ impl Scene {
         if elements.is_empty() && !raw.is_empty() && raw.iter().any(|e| e["isDeleted"] != true) {
             return Err(not_a_drawing().into());
         }
-        let files = files_from_json(&v["files"]);
-        let app_state = v["appState"].as_object().cloned().unwrap_or_default();
+        let app_state = match v["appState"].take() {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        };
         Ok(Scene { elements, files, app_state })
     }
 
