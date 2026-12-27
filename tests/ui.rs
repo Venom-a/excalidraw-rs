@@ -3271,12 +3271,47 @@ fn library_files_are_opened_and_saved() {
     std::fs::write(&file, "something else").unwrap();
     h.state_mut().open_path(&ctx, &file);
     assert!(h.state().toast.as_ref().unwrap().0.contains("Couldn't load library"));
-    // images can't be kept, as in the original
+    // image without backing file data is rejected
     let id = new_id();
     h.state_mut().ed.add(Element { id: id.clone(), width: 50.0, height: 50.0, ..Element::new(Kind::Image) });
     h.state_mut().ed.selected = [id].into();
     h.state_mut().add_to_library(&ctx);
     assert_eq!(kept(&mut h).len(), 3);
+
+    // image with backing file data is kept, rendered in the panel, saved and inserted back
+    let img_path = dir.join("red.png");
+    image::RgbaImage::from_pixel(40, 40, image::Rgba([220, 20, 20, 255])).save(&img_path).unwrap();
+    h.state_mut().ed.selected.clear();
+    h.state_mut().insert_image_file(&ctx, &img_path, [500.0, 300.0]);
+    h.run_steps(3);
+    h.state_mut().add_to_library(&ctx);
+    h.run_steps(5);
+    press(&mut h, Key::Enter);
+    h.run_steps(5);
+    assert_eq!(kept(&mut h).len(), 4);
+    let panel_img = shot(&mut h, "library-with-image");
+    let red_in_panel = panel_img
+        .enumerate_pixels()
+        .filter(|(x, _, p)| *x > 1000 && p.0[0] > 180 && p.0[1] < 80 && p.0[2] < 80)
+        .count();
+    assert!(red_in_panel > 200, "expected red image thumbnail in library panel, got {red_in_panel}");
+
+    let out_with_img = dir.join("out-img.excalidrawlib");
+    h.state_mut().save_library(&ctx, &out_with_img);
+    let saved_with_img = excalidraw_rs::library::parse(&std::fs::read_to_string(&out_with_img).unwrap()).unwrap();
+    assert!(saved_with_img.iter().any(|i| !i.files.is_empty()));
+
+    // inserting the library image restores its file payload on the canvas
+    h.state_mut().ed.scene.elements.clear();
+    h.state_mut().ed.scene.files.clear();
+    let r = tile(&h, "Item 4", TILE);
+    click(&mut h, r.center());
+    h.run_steps(3);
+    assert_eq!(els(&h).len(), 1);
+    assert_eq!(els(&h)[0].kind, Kind::Image);
+    let fid = els(&h)[0].file_id.clone().unwrap();
+    assert!(h.state().ed.scene.files.contains_key(&fid));
+
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }

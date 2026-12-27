@@ -35,11 +35,61 @@ pub struct Item {
     pub id: String,
     pub name: String,
     pub elements: Arc<Vec<Arc<Element>>>,
+    /// Image payloads referenced by `elements`.
+    pub files: Files,
     /// Whether it's from a public library.
     pub published: bool,
     /// What that is called, if it was added here.
     pub library: String,
     created: i64,
+}
+
+fn same_file(a: &FileData, b: &FileData) -> bool {
+    a.mime_type == b.mime_type && a.data_url == b.data_url
+}
+
+fn collect_files(elements: &[Arc<Element>], source: &Files) -> Files {
+    elements
+        .iter()
+        .filter_map(|e| e.file_id.as_ref())
+        .filter_map(|id| source.get(id).map(|f| (id.clone(), f.clone())))
+        .collect()
+}
+
+fn same_item(a: &Item, b: &Item) -> bool {
+    same_elements(&a.elements, &b.elements)
+        && a.elements.iter().filter_map(|e| e.file_id.as_ref()).all(|id| {
+            match (a.files.get(id), b.files.get(id)) {
+                (Some(x), Some(y)) => same_file(x, y),
+                (None, None) => true,
+                _ => false,
+            }
+        })
+}
+
+/// Rewrites `file_id`s when `existing` already maps the same key to different data.
+fn resolve_file_conflicts(elements: &mut [Arc<Element>], files: &mut Files, existing: &Files) {
+    let mut remapped: HashMap<String, String> = HashMap::new();
+    for e in elements.iter_mut() {
+        let Some(id) = e.file_id.clone() else { continue };
+        let Some(file) = files.get(&id).cloned() else { continue };
+        let Some(other) = existing.get(&id) else { continue };
+        if same_file(&file, other) {
+            continue;
+        }
+        let next = remapped.entry(id).or_insert_with(|| {
+            let mut next = new_id();
+            while existing.contains_key(&next) || files.contains_key(&next) {
+                next = new_id();
+            }
+            files.insert(next.clone(), file.clone());
+            next
+        });
+        Arc::make_mut(e).file_id = Some(next.clone());
+    }
+    for old in remapped.keys() {
+        files.remove(old);
+    }
 }
 
 impl Item {
@@ -77,17 +127,20 @@ fn read_items(v: &Value) -> Result<Vec<Item>, String> {
     // the first version had only lists of elements
     let list = v["libraryItems"].as_array().or_else(|| v["library"].as_array());
     let list = list.filter(|_| v["type"] == ENDING).ok_or_else(not_a_library)?;
+    let all_files = files_from_json(&v["files"]);
     let mut seen = HashSet::new();
     let items = list.iter().filter_map(|i| {
         let raw = i.as_array().or_else(|| i["elements"].as_array())?;
         let elements: Vec<_> =
             raw.iter().filter_map(Element::from_json).filter(|e| !e.is_deleted).map(Arc::new).collect();
+        let files = collect_files(&elements, &all_files);
         let id = i["id"].as_str().filter(|id| !id.is_empty()).map_or_else(new_id, Into::into);
         let id = if seen.insert(id.clone()) { id } else { new_id() };
         let item = Item {
             id,
             name: i["name"].as_str().unwrap_or_default().trim().into(),
             elements: Arc::new(elements),
+            files,
             published: i["status"] == "published",
             library: String::new(),
             created: i["created"].as_i64().unwrap_or_else(now_ms),
@@ -99,12 +152,26 @@ fn read_items(v: &Value) -> Result<Vec<Item>, String> {
 
 /// The file with these things, which the web app opens as well.
 pub fn to_file<'a>(items: impl Iterator<Item = &'a Item>) -> Value {
-    json!({
+    let mut library_items = vec![];
+    let mut files = Files::new();
+    for item in items {
+        library_items.push(item.to_json());
+        for id in item.elements.iter().filter_map(|e| e.file_id.as_ref()) {
+            if let Some(f) = item.files.get(id) {
+                files.entry(id.clone()).or_insert_with(|| f.clone());
+            }
+        }
+    }
+    let mut v = json!({
         "type": ENDING,
         "version": 2,
         "source": "excalidraw-rs",
-        "libraryItems": items.map(Item::to_json).collect::<Vec<_>>(),
-    })
+        "libraryItems": library_items,
+    });
+    if !files.is_empty() {
+        v["files"] = files_to_json(&files);
+    }
+    v
 }
 
 /// What the text in it says, if that's of use as a name.
@@ -186,6 +253,18 @@ impl Store {
 
     fn items(&self) -> impl Iterator<Item = &Item> {
         self.shelves.iter().flat_map(|s| &s.items)
+    }
+
+    fn all_files(&self, skip_source: Option<&str>) -> Files {
+        let mut out = Files::new();
+        for s in self.shelves.iter().filter(|s| {
+            skip_source.is_none_or(|skip| s.origin.as_ref().is_none_or(|o| o.source != skip))
+        }) {
+            for i in &s.items {
+                out.extend(collect_files(&i.elements, &i.files));
+            }
+        }
+        out
     }
 
     fn get(&self, id: &str) -> Option<&Item> {
@@ -352,11 +431,18 @@ impl Library {
         origin.added = now_ms();
         let store = self.store();
         let known: HashSet<String> = store.items().map(|i| i.id.clone()).collect();
+        let mut known_files = store.all_files(Some(&origin.source));
         for i in &mut items {
             i.published = true;
             i.library = origin.name.clone();
             if known.contains(&i.id) {
                 i.id = new_id();
+            }
+            if !i.files.is_empty() {
+                let mut elements = (*i.elements).clone();
+                resolve_file_conflicts(&mut elements, &mut i.files, &known_files);
+                i.elements = Arc::new(elements);
+                known_files.extend(i.files.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
         }
         store.shelves.retain(|s| s.origin.as_ref().is_none_or(|o| o.source != origin.source));
@@ -383,12 +469,14 @@ impl Library {
 }
 
 /// Several things beside each other, in about as many rows as columns, with ids that don't clash.
-fn arrange(items: &[&Item]) -> Vec<Arc<Element>> {
+fn arrange(items: &[&Item], existing_files: &Files) -> (Vec<Arc<Element>>, Files) {
     let columns = (items.len() as f64).sqrt().ceil() as usize;
     let sizes: Vec<Bounds> = items.iter().map(|i| i.bounds()).collect();
     let most = |all: &mut dyn Iterator<Item = usize>, side: fn(&Bounds) -> f64| all.map(|i| side(&sizes[i])).fold(0.0, f64::max);
     let widths: Vec<f64> = (0..columns).map(|c| most(&mut (c..items.len()).step_by(columns), Bounds::width)).collect();
     let mut out = vec![];
+    let mut out_files = Files::new();
+    let mut seen_files = existing_files.clone();
     let (mut x, mut y) = (0.0, 0.0);
     for (n, item) in items.iter().enumerate() {
         let (row, column) = (n / columns * columns, n % columns);
@@ -402,6 +490,7 @@ fn arrange(items: &[&Item]) -> Vec<Arc<Element>> {
             y += height + APART;
         }
         let own = |id: &mut String| *id = format!("{n} {id}");
+        let mut elements = Vec::with_capacity(item.elements.len());
         for e in item.elements.iter() {
             let mut e = (**e).clone();
             [e.x, e.y] = add([e.x, e.y], d);
@@ -410,10 +499,17 @@ fn arrange(items: &[&Item]) -> Vec<Arc<Element>> {
             e.frame_id.iter_mut().chain(&mut e.container_id).for_each(own);
             e.bound_elements.iter_mut().flatten().for_each(|b| own(&mut b.id));
             [&mut e.start_binding, &mut e.end_binding].into_iter().flatten().for_each(|b| own(&mut b.element_id));
-            out.push(Arc::new(e));
+            elements.push(Arc::new(e));
         }
+        let mut files = collect_files(&elements, &item.files);
+        if !files.is_empty() {
+            resolve_file_conflicts(&mut elements, &mut files, &seen_files);
+            seen_files.extend(files.iter().map(|(k, v)| (k.clone(), v.clone())));
+            out_files.extend(files);
+        }
+        out.extend(elements);
     }
-    out
+    (out, out_files)
 }
 
 impl App {
@@ -438,9 +534,10 @@ impl App {
         if elements.is_empty() {
             return;
         }
-        if elements.iter().any(|e| e.kind == Kind::Image) {
-            let en = "Support for adding images to the library coming soon!";
-            return self.say(ctx, t("errors.libraryElementTypeError.image", en));
+        if elements.iter().any(|e| {
+            e.kind == Kind::Image && e.file_id.as_ref().is_none_or(|id| !self.ed.scene.files.contains_key(id))
+        }) {
+            return self.say(ctx, t("app.bad_image", "That image can't be read"));
         }
         if elements.iter().any(|e| e.is_embed()) {
             let en = "Embeddable elements cannot be added to the library.";
@@ -453,12 +550,17 @@ impl App {
                 Arc::make_mut(e).frame_id = None;
             }
         }
+        let mut files = collect_files(&elements, &self.ed.scene.files);
         let store = self.library.store();
+        if !files.is_empty() {
+            let existing = store.all_files(None);
+            resolve_file_conflicts(&mut elements, &mut files, &existing);
+        }
         let own = &store.shelves[0].items;
         let number = |n: usize| fill_plain("app.item", "Item {number}", &[("number", &n.to_string())]);
         let free = || (own.len() + 1..).map(number).find(|n| own.iter().all(|i| i.name != *n)).expect("some are free");
         let name = written(&elements).unwrap_or_else(free);
-        let item = Item { id: new_id(), name: name.clone(), elements: Arc::new(elements), published: false, library: String::new(), created: now_ms() };
+        let item = Item { id: new_id(), name: name.clone(), elements: Arc::new(elements), files, published: false, library: String::new(), created: now_ms() };
         let id = item.id.clone();
         store.shelves[0].items.insert(0, item);
         if let Err(e) = store.write(0) {
@@ -518,7 +620,16 @@ impl App {
             Err(e) => return self.say(ctx, cant_open(&file_name(path), &e)),
         };
         let store = self.library.store();
-        items.retain(|i| store.items().all(|o| o.id != i.id && !same_elements(&o.elements, &i.elements)));
+        items.retain(|i| store.items().all(|o| o.id != i.id && !same_item(o, i)));
+        let mut known_files = store.all_files(None);
+        for i in &mut items {
+            if !i.files.is_empty() {
+                let mut elements = (*i.elements).clone();
+                resolve_file_conflicts(&mut elements, &mut i.files, &known_files);
+                i.elements = Arc::new(elements);
+                known_files.extend(i.files.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+        }
         let own = store.shelves[0].items.len();
         name_all(&mut items, |n| fill_plain("app.item", "Item {number}", &[("number", &(own + n).to_string())]));
         let new = items.len();
@@ -563,7 +674,8 @@ impl App {
         self.settle();
         let store = self.library.store();
         let items: Vec<&Item> = ids.iter().filter_map(|i| store.get(i)).collect();
-        let scene = Scene { elements: arrange(&items), ..Default::default() };
+        let (elements, files) = arrange(&items, &self.ed.scene.files);
+        let scene = Scene { elements, files, ..Default::default() };
         self.ed.paste(&scene, at);
         let new = self.ed.selected.clone();
         self.ed.update_frames(&new, at);
@@ -898,7 +1010,7 @@ impl App {
             if started.elapsed().as_millis() > 10 {
                 ctx.request_repaint();
             } else {
-                let texture = self.draw_items(ctx, &i.elements, r.width() as f64, 4.0);
+                let texture = self.draw_items(ctx, &i.elements, &i.files, r.width() as f64, 4.0);
                 self.library.pictures.insert(i.id.clone(), Picture { look, texture });
             }
         }
@@ -910,10 +1022,9 @@ impl App {
     }
 
     /// A picture that fits in a square, `side` points wide. Small things aren't made larger than `most` times.
-    fn draw_items(&self, ctx: &Context, elements: &[Arc<Element>], side: f64, most: f64) -> Option<egui::TextureHandle> {
+    fn draw_items(&self, ctx: &Context, elements: &[Arc<Element>], files: &Files, side: f64, most: f64) -> Option<egui::TextureHandle> {
         let images = raster::Images::default();
-        let files = Files::new();
-        let cx = raster::Context { dark: self.prefs.dark, canvas: self.ed.scene.background(), files: &files, images: &images };
+        let cx = raster::Context { dark: self.prefs.dark, canvas: self.ed.scene.background(), files, images: &images };
         let b = raster::drawn_bounds(elements, &cx);
         let fits = (side / b.width().max(b.height()).max(1.0)).min(most);
         let pm = raster::render_scene(elements, b, fits * ctx.pixels_per_point() as f64, None, &cx)?;
@@ -924,11 +1035,11 @@ impl App {
     fn hold_items(&mut self, ctx: &Context, ids: Vec<String>) {
         let store = self.library.store();
         let items: Vec<&Item> = ids.iter().filter_map(|i| store.get(i)).collect();
-        let elements = arrange(&items);
+        let (elements, files) = arrange(&items, &Files::new());
         let b = elements.iter().fold(Bounds::EMPTY, |b, e| b.union(shape::scene_bounds(e)));
         let zoom = self.canvas.zoom;
         let side = (b.width().max(b.height()) * zoom).min(1200.0);
-        let texture = self.draw_items(ctx, &elements, side, zoom);
+        let texture = self.draw_items(ctx, &elements, &files, side, zoom);
         let size = vec2((b.width() * zoom) as f32, (b.height() * zoom) as f32);
         self.library.held = Some(Held { ids, size, texture });
     }
@@ -999,7 +1110,7 @@ mod tests {
     fn several_are_put_beside_each_other() {
         let one = |s: Vec<Value>| read_items(&json!({ "type": "excalidrawlib", "library": [s] })).unwrap().remove(0);
         let items = [one(vec![shape("a", 500.0, 500.0)]), one(vec![shape("a", -90.0, 0.0), shape("b", 60.0, 0.0)]), one(vec![shape("a", 7.0, 7.0)])];
-        let all = arrange(&items.iter().collect::<Vec<_>>());
+        let all = arrange(&items.iter().collect::<Vec<_>>(), &Files::new()).0;
         let ids: HashSet<_> = all.iter().map(|e| e.id.clone()).collect();
         assert_eq!(ids.len(), 4);
         let at: Vec<_> = all.iter().map(|e| (e.x, e.y)).collect();
@@ -1037,6 +1148,69 @@ mod tests {
         assert!(again.items().is_empty() && !dir.join("personal.excalidrawlib").exists());
         assert_eq!(dir.read_dir().unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn images_in_libraries_are_kept_and_isolated() {
+        let png_bytes = |rgb: [u8; 3]| -> Vec<u8> {
+            let mut buf = std::io::Cursor::new(vec![]);
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([rgb[0], rgb[1], rgb[2], 255]))
+                .write_to(&mut buf, image::ImageFormat::Png)
+                .unwrap();
+            buf.into_inner()
+        };
+        let red = FileData::from_bytes("image/png", &png_bytes([220, 30, 30]));
+        let blue = FileData::from_bytes("image/png", &png_bytes([30, 30, 220]));
+        let image_el = |id: &str, file_id: &str| {
+            json!({ "id": id, "type": "image", "x": 0, "y": 0, "width": 40, "height": 40, "fileId": file_id })
+        };
+        let lib = json!({
+            "type": "excalidrawlib",
+            "version": 2,
+            "libraryItems": [
+                { "id": "img1", "status": "unpublished", "name": "Red", "elements": [image_el("e1", "f-red")] },
+                { "id": "box1", "status": "unpublished", "name": "Box", "elements": [shape("s1", 0.0, 0.0)] },
+            ],
+            "files": {
+                "f-red": { "id": "f-red", "mimeType": "image/png", "dataURL": red.data_url, "created": 1 },
+                "f-unused": { "id": "f-unused", "mimeType": "image/png", "dataURL": blue.data_url, "created": 2 },
+            }
+        });
+        let items = parse(&lib.to_string()).unwrap();
+        assert_eq!(items[0].files.len(), 1);
+        assert!(items[0].files.contains_key("f-red") && !items[0].files.contains_key("f-unused"));
+        assert!(items[1].files.is_empty());
+
+        // Libraries without images omit the top-level files key.
+        assert!(to_file(std::iter::once(&items[1])).get("files").is_none());
+        let saved = to_file(items.iter());
+        assert!(saved["files"]["f-red"]["dataURL"].as_str() == Some(&red.data_url));
+        assert!(saved["files"].get("f-unused").is_none());
+
+        // Storage persists files and drops them when the referencing item is removed.
+        let dir = folder();
+        let mut store = Store::read(Some(dir.clone()));
+        store.shelves[0].items = items.clone();
+        store.write(0).unwrap();
+        let reloaded = Store::read(Some(dir.clone()));
+        assert!(reloaded.get("img1").unwrap().files.contains_key("f-red"));
+        let mut store = reloaded;
+        store.remove(&HashSet::from(["img1".into()])).unwrap();
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("personal.excalidrawlib")).unwrap()).unwrap();
+        assert!(raw.get("files").is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Conflicting fileIds with different payloads are remapped cleanly by arrange().
+        let mut blue_item = items[0].clone();
+        blue_item.id = "img2".into();
+        blue_item.files = Files::from([("f-red".into(), Arc::new(blue.clone()))]);
+        let (els, merged) = arrange(&[&items[0], &blue_item], &Files::new());
+        assert_eq!(merged.len(), 2);
+        let f1 = els[0].file_id.as_ref().unwrap();
+        let f2 = els[1].file_id.as_ref().unwrap();
+        assert_ne!(f1, f2);
+        assert_eq!(merged[f1].data_url, red.data_url);
+        assert_eq!(merged[f2].data_url, blue.data_url);
     }
 
     /// Reads all the public libraries, if they've been downloaded to a folder.
