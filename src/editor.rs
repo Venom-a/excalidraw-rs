@@ -266,6 +266,22 @@ impl Editor {
         }
     }
 
+    /// Drops image payloads no longer referenced by the scene or undo/redo history.
+    fn prune_unused_files(&mut self) {
+        if self.scene.files.is_empty() {
+            return;
+        }
+        let snapshots = std::iter::once(&self.scene.elements)
+            .chain(std::iter::once(&self.base.elements))
+            .chain(self.undo.iter().map(|s| &s.elements))
+            .chain(self.redo.iter().map(|s| &s.elements));
+        let used: HashSet<&str> = snapshots
+            .flat_map(|els| els.iter())
+            .filter_map(|e| e.file_id.as_deref())
+            .collect();
+        self.scene.files.retain(|id, _| used.contains(id.as_str()));
+    }
+
     /// Records changes since the last commit as one undo step.
     pub fn commit(&mut self) {
         let now = self.state();
@@ -275,6 +291,7 @@ impl Editor {
                 self.undo.remove(0);
             }
             self.redo.clear();
+            self.prune_unused_files();
         } else if !now.selected.is_empty() {
             // undoing also brings back what was selected
             self.base = now;

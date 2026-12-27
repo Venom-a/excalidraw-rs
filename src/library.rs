@@ -493,8 +493,15 @@ impl Library {
 
     pub fn remove_public(&mut self, source: &str) -> std::io::Result<()> {
         let store = self.store();
-        let at = store.shelves.iter().position(|s| s.origin.as_ref().is_some_and(|o| o.source == source));
-        at.map_or(Ok(()), |i| store.drop_shelf(i))
+        let Some(i) = store.shelves.iter().position(|s| s.origin.as_ref().is_some_and(|o| o.source == source)) else {
+            return Ok(());
+        };
+        let removed: HashSet<String> = store.shelves[i].items.iter().map(|it| it.id.clone()).collect();
+        let done = store.drop_shelf(i);
+        self.ticked.retain(|id| !removed.contains(id));
+        self.pictures.retain(|id, _| !removed.contains(id));
+        self.pictures.shrink_to_fit();
+        done
     }
 
     /// Those that are ticked if this is one of them, in the order they're shown.
@@ -645,6 +652,8 @@ impl App {
     pub fn remove_items(&mut self, ctx: &Context, ids: &[String]) {
         let ids: HashSet<String> = ids.iter().cloned().collect();
         self.library.ticked.retain(|i| !ids.contains(i));
+        self.library.pictures.retain(|i, _| !ids.contains(i));
+        self.library.pictures.shrink_to_fit();
         let result = self.library.store().remove(&ids);
         self.library_changed(ctx, result);
     }

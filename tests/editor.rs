@@ -471,3 +471,32 @@ fn a_text_is_put_in_the_selected_shape() {
     ed.selected = ids(&[&other, &arrow]);
     assert_eq!((ed.text_and_shape(), ed.free_texts()), (None, vec![other]));
 }
+
+#[test]
+fn unused_files_are_pruned_after_history_drops_them() {
+    let mut ed = Editor::default();
+    let file = FileData::from_bytes("image/png", &[1, 2, 3]);
+    let fid = file.id.clone();
+    ed.add_image(file, (40.0, 20.0), [0.0, 0.0], 200.0);
+    ed.commit();
+    assert!(ed.scene.files.contains_key(&fid));
+
+    // Deleting keeps the file while undo can still restore it.
+    ed.delete_selected();
+    ed.commit();
+    assert!(ed.scene.elements.is_empty());
+    assert!(ed.scene.files.contains_key(&fid));
+
+    // Undo restores the image element and keeps its payload intact.
+    ed.undo();
+    assert_eq!(ed.scene.elements.len(), 1);
+    assert!(ed.scene.files.contains_key(&fid));
+
+    // Redo back past the image? Undo to before it was added, then make a new edit to drop redo.
+    ed.undo();
+    assert!(ed.scene.elements.is_empty());
+    assert!(ed.scene.files.contains_key(&fid));
+    add_shape(&mut ed, Kind::Rectangle, 0.0, 0.0, 50.0, 50.0);
+    ed.commit();
+    assert!(!ed.scene.files.contains_key(&fid));
+}

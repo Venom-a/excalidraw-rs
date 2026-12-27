@@ -30,6 +30,19 @@ impl Images {
         self.0.borrow_mut().insert(id.into(), p.clone());
         p
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+
+    pub fn retain(&self, mut keep: impl FnMut(&str) -> bool) {
+        let mut map = self.0.borrow_mut();
+        let before = map.len();
+        map.retain(|id, _| keep(id));
+        if map.len() < before {
+            map.shrink_to_fit();
+        }
+    }
 }
 
 pub fn decode(bytes: &[u8]) -> Option<Pixmap> {
@@ -391,4 +404,31 @@ pub fn render_scene(
         }
     }
     Some(pm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::FileData;
+
+    #[test]
+    fn unused_decoded_images_are_dropped() {
+        let mut buf = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+        let a = FileData::from_bytes("image/png", buf.get_ref());
+        let b = FileData::from_bytes("image/png", buf.get_ref());
+        let (id_a, id_b) = (a.id.clone(), b.id.clone());
+        let files = Files::from([(id_a.clone(), Arc::new(a)), (id_b.clone(), Arc::new(b))]);
+        let cache = Images::default();
+        assert!(cache.get(&id_a, &files).is_some());
+        assert!(cache.get(&id_b, &files).is_some());
+        cache.retain(|id| id == id_b);
+        assert!(!cache.is_empty());
+        assert!(!cache.0.borrow().contains_key(&id_a));
+        assert!(cache.0.borrow().contains_key(&id_b));
+        cache.retain(|_| false);
+        assert!(cache.is_empty());
+    }
 }
