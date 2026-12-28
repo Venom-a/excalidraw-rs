@@ -501,6 +501,42 @@ fn unused_files_are_pruned_after_history_drops_them() {
     assert!(!ed.scene.files.contains_key(&fid));
 }
 
+/// Steps that fall off the end of the history take their images with them, but only those that
+/// no other step has.
+#[test]
+fn files_go_with_the_oldest_steps() {
+    let mut ed = Editor::default();
+    let add = |ed: &mut Editor| {
+        let file = FileData::from_bytes("image/png", &[1, 2, 3]);
+        let id = file.id.clone();
+        ed.add_image(file, (40.0, 20.0), [0.0, 0.0], 200.0);
+        ed.commit();
+        id
+    };
+    let (gone, back) = (add(&mut ed), add(&mut ed));
+    let again = ed.elements().last().unwrap().clone();
+    ed.select_all();
+    ed.delete_selected();
+    ed.commit();
+    let shape = add_shape(&mut ed, Kind::Rectangle, 0.0, 0.0, 50.0, 50.0);
+    ed.commit();
+    let step = |ed: &mut Editor| {
+        ed.edit(&shape, |e| e.x += 1.0);
+        ed.commit();
+    };
+    (0..300).for_each(|_| step(&mut ed));
+    // the second one is used once more in the middle
+    ed.scene.elements.push(again.clone());
+    ed.commit();
+    ed.delete(&Ids::from([again.id.clone()]));
+    ed.commit();
+    assert!(ed.scene.files.contains_key(&gone) && ed.scene.files.contains_key(&back));
+    (0..250).for_each(|_| step(&mut ed));
+    assert!(!ed.scene.files.contains_key(&gone) && ed.scene.files.contains_key(&back));
+    (0..300).for_each(|_| step(&mut ed));
+    assert!(ed.scene.files.is_empty());
+}
+
 /// The box and the lasso, in both ways to select.
 #[test]
 fn what_a_box_and_a_lasso_select() {

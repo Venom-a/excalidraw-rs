@@ -39,10 +39,7 @@ impl App {
         if let Some(s) = side.filter(|s| *s != Side::Find) {
             self.last_side = s;
         }
-        match side {
-            Some(Side::Library) => self.library.open = true,
-            _ => self.library.close(),
-        }
+        self.library.open = side == Some(Side::Library);
         self.slides.open = side == Some(Side::Slides);
         self.find.open = side == Some(Side::Find);
         self.library.stop_naming();

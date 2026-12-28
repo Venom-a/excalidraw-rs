@@ -309,20 +309,25 @@ impl Editor {
         }
     }
 
-    /// Drops image payloads no longer referenced by the scene or undo/redo history.
-    fn prune_unused_files(&mut self) {
+    /// Drops the image data that only these had, which are no longer in the history.
+    fn forget_files(&mut self, gone: &[State]) {
         if self.scene.files.is_empty() {
             return;
         }
-        let snapshots = std::iter::once(&self.scene.elements)
-            .chain(std::iter::once(&self.base.elements))
-            .chain(self.undo.iter().map(|s| &s.elements))
-            .chain(self.redo.iter().map(|s| &s.elements));
-        let used: HashSet<&str> = snapshots
-            .flat_map(|els| els.iter())
-            .filter_map(|e| e.file_id.as_deref())
-            .collect();
-        self.scene.files.retain(|id, _| used.contains(id.as_str()));
+        fn ids(elements: &[Arc<Element>]) -> impl Iterator<Item = &str> {
+            elements.iter().filter_map(|e| e.file_id.as_deref())
+        }
+        let mut lost: HashSet<&str> = gone.iter().flat_map(|s| ids(&s.elements)).collect();
+        // nearly always they're in the drawing or in the oldest step that's left, so this ends soon
+        for elements in std::iter::once(&self.scene.elements).chain(self.undo.iter().map(|s| &s.elements)) {
+            if lost.is_empty() {
+                return;
+            }
+            for id in ids(elements) {
+                lost.remove(id);
+            }
+        }
+        lost.into_iter().for_each(|id| drop(self.scene.files.remove(id)));
     }
 
     /// Records changes since the last commit as one undo step.
@@ -330,11 +335,11 @@ impl Editor {
         let now = self.state();
         if !same_elements(&now.elements, &self.base.elements) || now.background != self.base.background {
             self.undo.push(std::mem::replace(&mut self.base, now));
+            let mut gone = std::mem::take(&mut self.redo);
             if self.undo.len() > 500 {
-                self.undo.remove(0);
+                gone.push(self.undo.remove(0));
             }
-            self.redo.clear();
-            self.prune_unused_files();
+            self.forget_files(&gone);
         } else if !now.selected.is_empty() {
             // undoing also brings back what was selected
             self.base = now;

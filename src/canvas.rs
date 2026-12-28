@@ -2135,23 +2135,20 @@ impl App {
             );
             self.canvas.cache.insert(e.id.clone(), entry);
         }
-        if slide.is_none() {
-            if self.canvas.frame.is_multiple_of(120)
-                || self.canvas.cache.keys().any(|id| !by_id.contains_key(id.as_str()))
-            {
-                self.canvas.cache.retain(|id, _| by_id.contains_key(id.as_str()));
-                if self.canvas.cache.capacity() > self.canvas.cache.len() * 2 + 16 {
-                    self.canvas.cache.shrink_to_fit();
-                }
+        let mut dropped = false;
+        if !self.canvas.images.is_empty() {
+            let used = all.iter().filter_map(|e| e.file_id.as_deref()).collect();
+            let next;
+            (dropped, next) = self.canvas.images.sweep(&used, ctx.input(|i| i.time));
+            if let Some(s) = next {
+                // nothing else may happen until then
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(s.max(0.0)));
             }
-        } else if self.canvas.frame.is_multiple_of(120) {
+        }
+        if dropped || self.canvas.frame.is_multiple_of(120) {
+            // on a slide too, or the others would have to be drawn again afterwards
             let known: std::collections::HashSet<&str> = all.iter().map(|e| e.id.as_str()).collect();
             self.canvas.cache.retain(|id, _| known.contains(id.as_str()));
-        }
-        if !self.canvas.images.is_empty() {
-            let used_files: std::collections::HashSet<&str> =
-                all.iter().filter_map(|e| e.file_id.as_deref()).collect();
-            self.canvas.images.retain(|id| used_files.contains(id));
         }
         if stale {
             ctx.request_repaint();

@@ -559,7 +559,12 @@ pub(crate) fn files_from_json(v: &mut Value) -> Files {
 pub(crate) fn files_to_json(files: &Files) -> Value {
     let entries: Map<String, Value> = files
         .iter()
-        .filter_map(|(id, f)| Some((id.clone(), serde_json::to_value(&**f).ok()?)))
+        .filter_map(|(id, f)| {
+            let mut v = serde_json::to_value(&**f).ok()?;
+            // the same data can be there under several ids, and the web app goes by this one
+            v["id"] = id.as_str().into();
+            Some((id.clone(), v))
+        })
         .collect();
     Value::Object(entries)
 }

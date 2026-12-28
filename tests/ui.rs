@@ -3927,9 +3927,9 @@ fn tile(h: &H, name: &str, role: egui::accesskit::Role) -> egui::Rect {
 const TILE: egui::accesskit::Role = egui::accesskit::Role::Button;
 const TICK: egui::accesskit::Role = egui::accesskit::Role::CheckBox;
 
-/// However the panel is closed, its pictures don't stay in memory.
+/// Opening the panel again shows the pictures there were, without drawing them again.
 #[test]
-fn a_closed_library_keeps_no_pictures() {
+fn a_closed_library_keeps_its_pictures() {
     use excalidraw_rs::side::Side;
     let dir = test_dir("library-pictures");
     let mut h = start_with(Some(dir.clone()), None);
@@ -3938,23 +3938,16 @@ fn a_closed_library_keeps_no_pictures() {
     h.state_mut().add_to_library(&ctx);
     h.run_steps(5);
     press(&mut h, Key::Enter);
-    let pictures = |h: &H| h.ctx.tex_manager().read().allocated().filter(|(_, m)| m.name == "library item").count();
-    type Close = fn(&mut H);
-    let ways: [(&str, Close); 4] = [
-        ("the key", |h| press(h, Key::F6)),
-        ("the slides", |h| press(h, Key::F4)),
-        ("the search", |h| h.state_mut().open_find()),
-        ("a click outside", |h| h.state_mut().open_side(None)),
-    ];
-    for (name, close) in ways {
-        h.state_mut().open_side(Some(Side::Library));
-        h.run_steps(5);
-        assert_eq!(pictures(&h), 1, "before {name}");
-        close(&mut h);
-        h.run_steps(5);
-        assert!(!h.state().library.open, "{name}");
-        assert_eq!(pictures(&h), 0, "{name}");
-    }
+    let pictures = |h: &H| -> Vec<egui::TextureId> {
+        h.ctx.tex_manager().read().allocated().filter(|(_, m)| m.name == "library item").map(|(id, _)| *id).collect()
+    };
+    let before = pictures(&h);
+    assert_eq!(before.len(), 1);
+    h.state_mut().open_side(None);
+    h.run_steps(5);
+    h.state_mut().open_side(Some(Side::Library));
+    h.run_steps(5);
+    assert_eq!(pictures(&h), before);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

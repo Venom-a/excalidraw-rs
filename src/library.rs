@@ -15,6 +15,7 @@ use crate::ui::{Naming, accent, danger_item, first_button, icon_button, item, pa
 use egui::{Align2, Color32, Context, CornerRadius, FontId, Key, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -92,19 +93,59 @@ fn resolve_file_conflicts(elements: &mut [Arc<Element>], files: &mut Files, exis
     }
 }
 
-/// Shares `Arc<FileData>` entries with matching `(mime_type, data_url)` payloads.
-fn share_files(files: &mut Files, known: &Files) {
-    if files.is_empty() || known.is_empty() {
-        return;
+/// Image data that's told apart by what's in it, and not by its id.
+struct Content(Arc<FileData>);
+
+impl PartialEq for Content {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || same_file(&self.0, &other.0)
     }
-    let by_content: HashMap<(&str, &str), &Arc<FileData>> =
-        known.values().map(|f| ((f.mime_type.as_str(), f.data_url.as_str()), f)).collect();
-    for f in files.values_mut() {
-        if let Some(shared) = by_content.get(&(f.mime_type.as_str(), f.data_url.as_str()))
-            && !Arc::ptr_eq(f, shared)
-        {
-            *f = (*shared).clone();
+}
+
+impl Eq for Content {}
+
+impl Hash for Content {
+    /// Only goes by some of it, as there can be many megabytes. Comparing looks at everything.
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let b = self.0.data_url.as_bytes();
+        b.len().hash(state);
+        for part in 0..8 {
+            let at = b.len() / 8 * part;
+            b[at..b.len().min(at + 64)].hash(state);
         }
+    }
+}
+
+/// Keeps the same image data in memory only once.
+#[derive(Default)]
+struct Shared(HashSet<Content>);
+
+impl Shared {
+    fn of(files: &Files) -> Self {
+        Shared(files.values().cloned().map(Content).collect())
+    }
+
+    /// Replaces what's known already, and remembers the rest.
+    fn share(&mut self, files: &mut Files) {
+        for f in files.values_mut() {
+            let c = Content(f.clone());
+            match self.0.get(&c) {
+                Some(known) => *f = known.0.clone(),
+                None => drop(self.0.insert(c)),
+            }
+        }
+    }
+}
+
+/// Makes files that come from outside fit with those that are there, for each item of them.
+fn settle_files(items: &mut [Item], mut known: Files) {
+    let mut shared = Shared::of(&known);
+    for i in items.iter_mut().filter(|i| !i.files.is_empty()) {
+        let mut elements = (*i.elements).clone();
+        resolve_file_conflicts(&mut elements, &mut i.files, &known);
+        shared.share(&mut i.files);
+        i.elements = Arc::new(elements);
+        known.extend(i.files.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
 }
 
@@ -267,15 +308,8 @@ impl Store {
         }
         others.sort_by_key(|s| std::cmp::Reverse(s.origin.as_ref().map(|o| o.added)));
         let mut store = Store { dir, shelves: std::iter::once(own).chain(others).collect() };
-        let mut known_files = Files::new();
-        for shelf in &mut store.shelves {
-            for item in &mut shelf.items {
-                if !item.files.is_empty() {
-                    share_files(&mut item.files, &known_files);
-                    known_files.extend(item.files.iter().map(|(k, v)| (k.clone(), v.clone())));
-                }
-            }
-        }
+        let mut shared = Shared::default();
+        store.shelves.iter_mut().flat_map(|s| &mut s.items).for_each(|i| shared.share(&mut i.files));
         store
     }
 
@@ -407,14 +441,6 @@ impl Library {
         }
     }
 
-    /// Closes the panel and drops cached thumbnail textures.
-    pub fn close(&mut self) {
-        self.open = false;
-        self.naming = None;
-        self.held = None;
-        self.pictures.clear();
-    }
-
     /// Whether something's being typed or dragged here. Esc takes the focus away before the app hears of it.
     pub fn busy(&self) -> bool {
         self.occupied() || self.open && self.searching
@@ -481,19 +507,12 @@ impl Library {
         origin.added = now_ms();
         let store = self.store();
         let known: HashSet<String> = store.items().map(|i| i.id.clone()).collect();
-        let mut known_files = store.all_files(Some(&origin.source));
+        settle_files(&mut items, store.all_files(Some(&origin.source)));
         for i in &mut items {
             i.published = true;
             i.library = origin.name.clone();
             if known.contains(&i.id) {
                 i.id = new_id();
-            }
-            if !i.files.is_empty() {
-                let mut elements = (*i.elements).clone();
-                resolve_file_conflicts(&mut elements, &mut i.files, &known_files);
-                share_files(&mut i.files, &known_files);
-                i.elements = Arc::new(elements);
-                known_files.extend(i.files.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
         }
         store.shelves.retain(|s| s.origin.as_ref().is_none_or(|o| o.source != origin.source));
@@ -603,7 +622,7 @@ impl App {
         if !files.is_empty() {
             let existing = store.all_files(None);
             resolve_file_conflicts(&mut elements, &mut files, &existing);
-            share_files(&mut files, &existing);
+            Shared::of(&existing).share(&mut files);
         }
         let own = &store.shelves[0].items;
         let number = |n: usize| fill_plain("app.item", "Item {number}", &[("number", &n.to_string())]);
@@ -671,16 +690,7 @@ impl App {
         };
         let store = self.library.store();
         items.retain(|i| store.items().all(|o| o.id != i.id && !same_item(o, i)));
-        let mut known_files = store.all_files(None);
-        for i in &mut items {
-            if !i.files.is_empty() {
-                let mut elements = (*i.elements).clone();
-                resolve_file_conflicts(&mut elements, &mut i.files, &known_files);
-                share_files(&mut i.files, &known_files);
-                i.elements = Arc::new(elements);
-                known_files.extend(i.files.iter().map(|(k, v)| (k.clone(), v.clone())));
-            }
-        }
+        settle_files(&mut items, store.all_files(None));
         let own = store.shelves[0].items.len();
         name_all(&mut items, |n| fill_plain("app.item", "Item {number}", &[("number", &(own + n).to_string())]));
         let new = items.len();
@@ -1259,6 +1269,13 @@ mod tests {
         std::fs::write(dup_dir.join("personal.excalidrawlib"), dup_lib.to_string()).unwrap();
         let dup_store = Store::read(Some(dup_dir.clone()));
         assert!(Arc::ptr_eq(&dup_store.get("d1").unwrap().files["k1"], &dup_store.get("d2").unwrap().files["k2"]));
+        // In a file each has the id it's under, which the web app goes by.
+        let written = to_file(dup_store.items());
+        assert!(["k1", "k2"].iter().all(|k| written["files"][k]["id"] == *k));
+        let (els, merged) = arrange(&[&items[0], &blue_item], &Files::new());
+        let drawing = Scene { elements: els, files: merged, ..Default::default() }.to_file();
+        let drawing: Value = serde_json::from_str(&drawing).unwrap();
+        assert!(drawing["files"].as_object().unwrap().iter().all(|(k, f)| f["id"] == *k));
         std::fs::remove_dir_all(&dup_dir).unwrap();
     }
 

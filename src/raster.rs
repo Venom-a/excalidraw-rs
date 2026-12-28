@@ -5,7 +5,7 @@ use crate::geom::*;
 use crate::model::{Element, Files, Kind};
 use crate::shape::{self, Drawing, Item, Paint};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use tiny_skia::{
@@ -13,9 +13,16 @@ use tiny_skia::{
     Stroke, StrokeDash, Transform,
 };
 
-/// Decoded images by file id. `None` marks files that can't be shown.
+/// For how many seconds a decoded image is kept once nothing shows it, as undoing may bring it back.
+const KEEP: f64 = 10.0;
+
 #[derive(Default)]
-pub struct Images(RefCell<HashMap<String, Option<Rc<Pixmap>>>>);
+pub struct Images {
+    /// By file id. `None` marks files that can't be shown.
+    decoded: RefCell<HashMap<String, Option<Rc<Pixmap>>>>,
+    /// Since when nothing shows them.
+    unused: HashMap<String, f64>,
+}
 
 impl Images {
     /// How large an image is by itself.
@@ -29,7 +36,7 @@ impl Images {
     }
 
     pub fn get(&self, id: &str, files: &Files) -> Option<Rc<Pixmap>> {
-        if let Some(p) = self.0.borrow().get(id) {
+        if let Some(p) = self.decoded.borrow().get(id) {
             return p.clone();
         }
         let file = files.get(id)?;
@@ -37,21 +44,29 @@ impl Images {
             .bytes()
             .and_then(|b| if file.mime_type.contains("svg") { decode_svg(&b) } else { decode(&b) })
             .map(Rc::new);
-        self.0.borrow_mut().insert(id.into(), p.clone());
+        self.decoded.borrow_mut().insert(id.into(), p.clone());
         p
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty()
+        self.decoded.borrow().is_empty()
     }
 
-    pub fn retain(&self, mut keep: impl FnMut(&str) -> bool) {
-        let mut map = self.0.borrow_mut();
-        let before = map.len();
-        map.retain(|id, _| keep(id));
-        if map.len() < before {
-            map.shrink_to_fit();
+    /// Drops those that nothing has shown for a while. Gives whether there were any, and in how
+    /// many seconds the next one is due.
+    pub fn sweep(&mut self, used: &HashSet<&str>, now: f64) -> (bool, Option<f64>) {
+        let decoded = self.decoded.get_mut();
+        self.unused.retain(|id, _| !used.contains(id.as_str()) && decoded.contains_key(id));
+        for id in decoded.keys().filter(|id| !used.contains(id.as_str())) {
+            if !self.unused.contains_key(id) {
+                self.unused.insert(id.clone(), now);
+            }
         }
+        let before = decoded.len();
+        decoded.retain(|id, _| self.unused.get(id).is_none_or(|since| now - since < KEEP));
+        self.unused.retain(|id, _| decoded.contains_key(id));
+        let next = self.unused.values().map(|since| since + KEEP - now).min_by(f64::total_cmp);
+        (decoded.len() < before, next)
     }
 }
 
@@ -422,7 +437,7 @@ mod tests {
     use crate::model::FileData;
 
     #[test]
-    fn unused_decoded_images_are_dropped() {
+    fn unused_decoded_images_are_dropped_after_a_while() {
         let mut buf = std::io::Cursor::new(vec![]);
         image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]))
             .write_to(&mut buf, image::ImageFormat::Png)
@@ -431,14 +446,22 @@ mod tests {
         let b = FileData::from_bytes("image/png", buf.get_ref());
         let (id_a, id_b) = (a.id.clone(), b.id.clone());
         let files = Files::from([(id_a.clone(), Arc::new(a)), (id_b.clone(), Arc::new(b))]);
-        let cache = Images::default();
+        let mut cache = Images::default();
         assert!(cache.get(&id_a, &files).is_some());
         assert!(cache.get(&id_b, &files).is_some());
-        cache.retain(|id| id == id_b);
-        assert!(!cache.is_empty());
-        assert!(!cache.0.borrow().contains_key(&id_a));
-        assert!(cache.0.borrow().contains_key(&id_b));
-        cache.retain(|_| false);
+        let has = |c: &Images, id: &str| c.decoded.borrow().contains_key(id);
+        let (both, only_b) = (HashSet::from([id_a.as_str(), &id_b]), HashSet::from([id_b.as_str()]));
+        assert_eq!(cache.sweep(&both, 0.0), (false, None));
+        assert_eq!(cache.sweep(&only_b, 1.0), (false, Some(KEEP)));
+        // it came back in time, which starts over
+        assert_eq!(cache.sweep(&both, KEEP), (false, None));
+        assert_eq!(cache.sweep(&only_b, KEEP + 1.0), (false, Some(KEEP)));
+        assert_eq!(cache.sweep(&only_b, KEEP + 2.0), (false, Some(KEEP - 1.0)));
+        assert!(has(&cache, &id_a));
+        assert_eq!(cache.sweep(&only_b, KEEP * 2.0 + 1.0), (true, None));
+        assert!(!has(&cache, &id_a) && has(&cache, &id_b));
+        cache.sweep(&HashSet::new(), 100.0);
+        assert_eq!(cache.sweep(&HashSet::new(), 200.0), (true, None));
         assert!(cache.is_empty());
     }
 }
