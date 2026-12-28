@@ -364,7 +364,9 @@ fn protocol() {
     assert_eq!((&v["id"], &v["result"]["protocolVersion"]), (&json!(0), &json!("2025-06-18")));
     assert!(say(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
     let v = say(json!({ "jsonrpc": "2.0", "id": "x", "method": "tools/list" })).unwrap();
-    assert!(v["result"]["tools"].as_array().unwrap().iter().all(|t| t["inputSchema"]["type"] == "object"));
+    let tools = v["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
+    assert!(tools.iter().any(|t| t["name"] == "export_drawing"));
     let mut call = |name: &str, args: Value| {
         say(json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap()
     };
@@ -446,4 +448,92 @@ fn drawing_from_the_home_page() {
     let mut a = Agent::new();
     a.ok("new_drawing", json!({}));
     assert!(!a.app.at_home() && a.app.tab_count() == 1);
+}
+
+#[test]
+fn exporting() {
+    let dir = std::env::temp_dir().join(format!("excalidraw-rs-export-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pdf = dir.join("slides.pdf");
+    let pdf_upper = dir.join("ONE.PDF");
+    let svg = dir.join("diagram.svg");
+    let png = dir.join("diagram.png");
+    let folder = dir.join("dir.pdf");
+    std::fs::create_dir_all(&folder).unwrap();
+
+    let mut a = Agent::new();
+    a.fails("export_drawing", json!({ "path": pdf }), "empty");
+
+    a.ok("add_elements", json!({ "elements": [
+        { "type": "frame", "id": "f1", "x": 0, "y": 0, "width": 300, "height": 200, "text": "První" },
+        { "type": "rectangle", "id": "a", "x": 40, "y": 40, "text": "Příliš žluťoučký kůň" },
+        { "type": "frame", "id": "f2", "x": 400, "y": 0, "width": 300, "height": 200, "text": "Druhý" },
+        { "type": "ellipse", "id": "b", "x": 440, "y": 40, "text": "Výstup" },
+    ] }));
+
+    // Multi-page PDF by default when frames exist
+    let v = a.ok("export_drawing", json!({ "path": pdf }));
+    assert_eq!((&v["format"], &v["pages"]), (&json!("pdf"), &json!(2)));
+    let bytes = std::fs::read(&pdf).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    assert!(String::from_utf8_lossy(&bytes).contains("/Count 2"));
+
+    // Overwrite protection
+    a.fails("export_drawing", json!({ "path": pdf }), "exists already");
+
+    // Single-page A4 PDF overwriting existing file
+    let v = a.ok("export_drawing", json!({
+        "path": pdf,
+        "overwrite": true,
+        "each_frame": false,
+        "paper": "a4",
+        "background": false,
+        "dark": true,
+        "padding": 20,
+    }));
+    assert_eq!(v["pages"], json!(1));
+    let bytes = std::fs::read(&pdf).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("/Count 1") && text.contains("595.27559"));
+
+    // Subset export & uppercase extension
+    let v = a.ok("export_drawing", json!({ "path": pdf_upper, "ids": ["a"] }));
+    assert_eq!((&v["format"], &v["pages"]), (&json!("pdf"), &json!(1)));
+    assert!(std::fs::read(&pdf_upper).unwrap().starts_with(b"%PDF-"));
+
+    // SVG export with embedded drawing data
+    let v = a.ok("export_drawing", json!({ "path": svg, "embed_scene": true }));
+    assert_eq!(v["format"], json!("svg"));
+    assert!(v["pages"].is_null());
+    let svg_bytes = std::fs::read(&svg).unwrap();
+    let svg_text = std::str::from_utf8(&svg_bytes).unwrap();
+    assert!(svg_text.starts_with("<svg ") && svg_text.trim_end().ends_with("</svg>"));
+    let embedded = excalidraw_rs::embed::drawing(&svg_bytes).unwrap();
+    assert!(Scene::parse(&embedded).is_ok());
+
+    // PNG export with scale and embedded drawing data
+    let v = a.ok("export_drawing", json!({ "path": png, "scale": 1, "embed_scene": true }));
+    assert_eq!(v["format"], json!("png"));
+    let png_bytes = std::fs::read(&png).unwrap();
+    let img = image::load_from_memory(&png_bytes).unwrap();
+    assert!(img.width() > 0 && img.height() > 0);
+    let embedded = excalidraw_rs::embed::drawing(&png_bytes).unwrap();
+    assert!(Scene::parse(&embedded).is_ok());
+
+    // Validation errors
+    a.fails("export_drawing", json!({}), "path is missing");
+    a.fails("export_drawing", json!({ "path": "relative.pdf" }), "full path");
+    a.fails("export_drawing", json!({ "path": dir.join("bad.docx") }), "Only .pdf, .svg and .png");
+    a.fails("export_drawing", json!({ "path": folder }), "folder");
+    a.fails("export_drawing", json!({ "path": pdf, "overwrite": true, "embed_scene": true }), "PDF files can't include drawing data");
+    a.fails("export_drawing", json!({ "path": pdf, "overwrite": true, "paper": "b5" }), "paper can't be");
+    a.fails("export_drawing", json!({ "path": pdf, "overwrite": true, "padding": -1 }), "padding");
+    a.fails("export_drawing", json!({ "path": png, "overwrite": true, "scale": 0 }), "scale");
+    a.fails("export_drawing", json!({ "path": pdf, "overwrite": "yes" }), "true or false");
+    a.fails("export_drawing", json!({ "path": pdf, "overwrite": true, "ids": ["nope"] }), "no element");
+    if cfg!(windows) {
+        a.fails("export_drawing", json!({ "path": r"\\somewhere\share\a.pdf" }), "this computer");
+    }
+
+    std::fs::remove_dir_all(&dir).unwrap();
 }

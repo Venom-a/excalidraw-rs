@@ -6,12 +6,14 @@ use crate::app::{App, Dialog};
 use crate::canvas::Gesture;
 use crate::color;
 use crate::editor::*;
+use crate::embed;
 use crate::export;
 use crate::geom::*;
 use crate::layout::{Direction, Plan, layered};
 use crate::link::PATIENCE;
 use crate::model::*;
-use crate::raster::Images;
+use crate::pdf;
+use crate::raster::{self, Images};
 use crate::shape;
 use crate::text;
 use base64::Engine;
@@ -40,7 +42,8 @@ positions of your own: x grows to the right, y downwards, in pixels, and a box w
 It also adds images, from files on this computer or from SVG code of your own, for logos, icons and simple pictures. \
 Look at the result with view_drawing and correct overlaps with update_elements. Call get_drawing first when the user \
 refers to what's already there. The user's own work is in the same drawing, so only change or delete what they asked for. \
-Several drawings can be open in tabs; all of this is about the one in front.";
+Several drawings can be open in tabs; all of this is about the one in front. \
+Use export_drawing to render the drawing to a PDF, SVG or PNG file when the user asks for it.";
 
 fn style_properties() -> Map<String, Value> {
     let v = json!({
@@ -147,6 +150,20 @@ pub fn tools() -> Value {
                 "path": { "type": "string", "description": "A full path ending in .excalidraw. Needed when the drawing has no file yet" },
                 "overwrite": { "type": "boolean", "description": "Replace a file that's already there. Only if the user agreed" },
             }), &[]), false, true),
+        tool("export_drawing", "Export the drawing",
+            "Exports the drawing, or some of its elements, to a PDF, SVG or PNG file. The format is chosen from the file extension (.pdf, .svg, .png).",
+            schema(json!({
+                "path": { "type": "string", "description": "A full path ending in .pdf, .svg or .png" },
+                "overwrite": { "type": "boolean", "description": "Replace a file that's already there. Only if the user agreed" },
+                "ids": id_list,
+                "background": { "type": "boolean", "description": "Include the canvas background colour (default true)" },
+                "dark": { "type": "boolean", "description": "Export in dark mode (default false)" },
+                "padding": { "type": "number", "minimum": 0, "maximum": 500, "description": "Empty margin around the drawing in pixels (default 10)" },
+                "scale": { "type": "number", "minimum": 0.25, "maximum": 8, "description": "For PNG: pixel scale factor (default 2)" },
+                "paper": { "type": "string", "enum": ["as_drawn", "a3", "a4", "a5", "letter", "legal", "tabloid"], "description": "For PDF: page size; as_drawn (default) fits each page tightly to the content" },
+                "each_frame": { "type": "boolean", "description": "For PDF: put each frame on its own page when frames exist (default true; set false to put everything on one page)" },
+                "embed_scene": { "type": "boolean", "description": "For PNG and SVG: include editable drawing data inside the file (default false)" },
+            }), &["path"]), false, true),
     ])
 }
 
@@ -193,6 +210,14 @@ fn number(v: &Value, k: &str) -> Result<Option<f64>, String> {
             Some(n) => Ok(Some(n)),
             None => Err(format!("{k} has to be a number up to 1000000, not {n}")),
         },
+    }
+}
+
+fn flag(v: &Value, k: &str) -> Result<Option<bool>, String> {
+    match &v[k] {
+        Value::Null => Ok(None),
+        Value::Bool(b) => Ok(Some(*b)),
+        other => Err(format!("{k} has to be true or false, not {other}")),
     }
 }
 
@@ -931,6 +956,7 @@ impl App {
                 }
                 Ok(json!({ "saved": path }))
             }
+            "export_drawing" => self.export_for_agent(ctx, args),
             other => Err(format!("There's no tool \"{other}\"")),
         }
     }
@@ -978,6 +1004,140 @@ impl App {
         let png = export::png(&els, &self.ed.scene.files, self.ed.scene.background(), &s)?;
         Ok(json!({ "image": base64::engine::general_purpose::STANDARD.encode(png) }))
     }
+
+    fn export_for_agent(&mut self, ctx: &Context, args: &Value) -> Answer {
+        let (path, format) = export_path(args)?;
+        if path.is_dir() {
+            return Err(format!("{} is a folder, not a file", path.display()));
+        }
+        let overwrite = flag(args, "overwrite")?.unwrap_or(false);
+        if path.exists() && !overwrite {
+            return Err(format!("{} exists already. Ask the user before replacing it", path.display()));
+        }
+        let defaults = export::Settings::default();
+        let background = flag(args, "background")?.unwrap_or(defaults.background);
+        let dark = flag(args, "dark")?.unwrap_or(defaults.dark);
+        let padding = match number(args, "padding")? {
+            Some(p) if (0.0..=500.0).contains(&p) => p,
+            Some(_) => return Err("padding has to be between 0 and 500".into()),
+            None => defaults.padding,
+        };
+        let scale = match number(args, "scale")? {
+            Some(k) if (0.25..=8.0).contains(&k) => k,
+            Some(_) => return Err("scale has to be between 0.25 and 8".into()),
+            None => defaults.scale,
+        };
+        let paper = choice(args, "paper", &PAPERS)?.unwrap_or(defaults.paper);
+        let each_frame = flag(args, "each_frame")?.unwrap_or(defaults.each_frame);
+        let embed_scene = flag(args, "embed_scene")?.unwrap_or(defaults.drawing);
+        if format == ExportFormat::Pdf && embed_scene {
+            return Err("PDF files can't include drawing data, only PNG and SVG can".into());
+        }
+        let ids = ids_of(&self.ed, args)?;
+        let elements = if ids.is_empty() {
+            self.ed.elements().to_vec()
+        } else {
+            self.ed.elements_of(&self.ed.with_dependents(&ids))
+        };
+        if elements.is_empty() {
+            return Err("The drawing is empty".into());
+        }
+        let s = export::Settings {
+            scale,
+            background,
+            dark,
+            padding,
+            each_frame,
+            paper,
+            drawing: embed_scene,
+            ..defaults
+        };
+        let scene = Scene {
+            elements,
+            files: self.ed.scene.files.clone(),
+            app_state: self.ed.scene.app_state.clone(),
+        };
+        let (bytes, pages) = match format {
+            ExportFormat::Pdf => {
+                let cx = raster::Context {
+                    dark: s.dark,
+                    canvas: scene.background(),
+                    files: &scene.files,
+                    images: &self.canvas.images,
+                };
+                let name = self.document_name();
+                let pages = export::pages(&scene.elements, &name, &s, &cx)?;
+                let count = pages.len();
+                (pdf::pdf(&pages, &name, s.paper, s.background, &cx), Some(count))
+            }
+            ExportFormat::Svg => {
+                let svg_s = export::Settings { scale: defaults.scale, ..s };
+                let drawing = svg_s.drawing.then(|| scene.to_file());
+                let svg = export::svg(&scene.elements, &scene.files, scene.background(), &svg_s, drawing.as_deref())?;
+                (svg.into_bytes(), None)
+            }
+            ExportFormat::Png => {
+                let png = export::png(&scene.elements, &scene.files, scene.background(), &s)?;
+                let bytes = if s.drawing { embed::into_png(png, &scene.to_file()) } else { png };
+                (bytes, None)
+            }
+        };
+        crate::app::write_file(&path, &bytes)
+            .map_err(|e| format!("{} can't be written: {e}", path.display()))?;
+        self.say(ctx, fill("toast.fileSavedToFilename", "Saved {filename}", &[("filename", &crate::app::file_name(&path))]));
+        let mut out = json!({
+            "exported": path,
+            "format": format.name(),
+            "bytes": bytes.len(),
+        });
+        if let Some(n) = pages {
+            out["pages"] = json!(n);
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportFormat {
+    Pdf,
+    Svg,
+    Png,
+}
+
+impl ExportFormat {
+    fn name(self) -> &'static str {
+        match self {
+            ExportFormat::Pdf => "pdf",
+            ExportFormat::Svg => "svg",
+            ExportFormat::Png => "png",
+        }
+    }
+}
+
+const PAPERS: [(&str, export::Paper); 7] = [
+    ("as_drawn", export::Paper::AsDrawn),
+    ("a3", export::Paper::A3),
+    ("a4", export::Paper::A4),
+    ("a5", export::Paper::A5),
+    ("letter", export::Paper::Letter),
+    ("legal", export::Paper::Legal),
+    ("tabloid", export::Paper::Tabloid),
+];
+
+fn export_path(args: &Value) -> Result<(PathBuf, ExportFormat), String> {
+    let p = string(args, "path")?.ok_or("path is missing")?;
+    let path = local_path(p)?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    let format = if ext.eq_ignore_ascii_case("pdf") {
+        ExportFormat::Pdf
+    } else if ext.eq_ignore_ascii_case("svg") {
+        ExportFormat::Svg
+    } else if ext.eq_ignore_ascii_case("png") {
+        ExportFormat::Png
+    } else {
+        return Err("Only .pdf, .svg and .png files can be exported".into());
+    };
+    Ok((path, format))
 }
 
 fn drawing_path(args: &Value) -> Result<Option<PathBuf>, String> {
