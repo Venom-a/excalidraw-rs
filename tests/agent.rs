@@ -217,6 +217,77 @@ fn files() {
 }
 
 #[test]
+fn images() {
+    let dir = std::env::temp_dir().join(format!("excalidraw-rs-images-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let [png, svg, broken, text, drawing] = ["a.png", "b.SVG", "broken.png", "a.txt", "a.excalidraw"].map(|n| dir.join(n));
+    image::RgbaImage::from_pixel(1000, 500, image::Rgba([224, 49, 49, 255])).save(&png).unwrap();
+    std::fs::write(&svg, r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="blue"/></svg>"#).unwrap();
+    std::fs::write(&broken, "something else").unwrap();
+    std::fs::write(&text, "something else").unwrap();
+
+    let mut a = Agent::new();
+    a.ok("add_elements", json!({ "elements": [
+        { "type": "arrow", "id": "to", "from": "box", "to": "large" },
+        { "type": "rectangle", "id": "box", "x": -300, "y": 100, "text": "Photo" },
+        { "type": "image", "id": "large", "x": 0, "y": 0, "path": png },
+        { "type": "image", "id": "wide", "x": 0, "y": 300, "width": 200, "path": png, "angle": 90, "opacity": 50 },
+        { "type": "image", "id": "high", "x": 300, "y": 300, "height": 200, "path": png, "rounded": true },
+        { "type": "image", "id": "both", "x": 800, "y": 300, "width": 70, "height": 70, "path": png },
+        { "type": "image", "id": "small", "x": 0, "y": 600, "path": svg },
+    ] }));
+    let size = |a: &Agent, id: &str| (a.get(id).width, a.get(id).height);
+    assert_eq!(size(&a, "large"), (500.0, 250.0), "not larger than fits");
+    assert_eq!(size(&a, "wide"), (200.0, 100.0));
+    assert_eq!(size(&a, "high"), (400.0, 200.0));
+    assert_eq!(size(&a, "both"), (70.0, 70.0));
+    assert_eq!(size(&a, "small"), (80.0, 40.0), "a vector image has its own size");
+    assert_eq!((a.get("large").x, a.get("large").y), (0.0, 0.0));
+    assert_eq!((a.get("wide").opacity, a.get("wide").angle.to_degrees().round()), (50.0, 90.0));
+    assert!(a.get("high").roundness.is_some() && a.get("large").roundness.is_none());
+    assert_eq!(a.get("to").end_binding.as_ref().unwrap().element_id, "large");
+    let seen = a.ok("get_drawing", json!({ "ids": ["large"] }));
+    assert_eq!(seen["elements"][0]["type"], "image");
+
+    // it's really in the picture
+    let v = a.ok("view_drawing", json!({ "ids": ["large"] }));
+    let seen = base64::engine::general_purpose::STANDARD.decode(v["image"].as_str().unwrap()).unwrap();
+    let seen = image::load_from_memory(&seen).unwrap().into_rgba8();
+    assert_eq!(seen.get_pixel(seen.width() / 2, seen.height() / 2).0, [224, 49, 49, 255]);
+    a.picture("images");
+
+    // and in the file
+    a.ok("save_drawing", json!({ "path": drawing }));
+    let saved = Scene::parse(&std::fs::read_to_string(&drawing).unwrap()).unwrap();
+    assert_eq!(saved.files.len(), 5);
+    assert_eq!(saved.files[a.get("large").file_id.as_ref().unwrap()].bytes().unwrap(), std::fs::read(&png).unwrap());
+
+    let files = a.app.ed.scene.files.len();
+    let one = |more: Value| {
+        let mut v = json!({ "type": "image", "x": 0, "y": 0 });
+        v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({ "elements": [v] })
+    };
+    a.fails("add_elements", one(json!({})), "needs a path");
+    a.fails("add_elements", one(json!({ "path": "a.png" })), "full path");
+    a.fails("add_elements", one(json!({ "path": dir.join("nope.png") })), "no file");
+    a.fails("add_elements", one(json!({ "path": text })), "Only PNG");
+    a.fails("add_elements", one(json!({ "path": broken })), "isn't an image");
+    a.fails("add_elements", one(json!({ "path": png, "text": "Label" })), "can't have a text");
+    a.fails("add_elements", one(json!({ "path": png, "type": "rectangle" })), "Only images");
+    if cfg!(windows) {
+        a.fails("add_elements", one(json!({ "path": r"\\somewhere\share\a.png" })), "this computer");
+    }
+    // all or nothing, also for what's in the files
+    a.fails("add_elements", json!({ "elements": [{ "type": "image", "x": 0, "y": 0, "path": png }, { "type": "text", "x": 0, "y": 0 }] }), "needs a text");
+    assert_eq!(a.app.ed.scene.files.len(), files);
+
+    a.ok("undo", json!({}));
+    assert!(a.app.ed.elements().is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn protocol() {
     let mut a = Agent::new();
     let mut s = Server::new(|tool, args, client| {

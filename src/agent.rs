@@ -11,6 +11,7 @@ use crate::geom::*;
 use crate::layout::{Direction, Plan, layered};
 use crate::link::PATIENCE;
 use crate::model::*;
+use crate::raster::Images;
 use crate::shape;
 use crate::text;
 use base64::Engine;
@@ -23,6 +24,8 @@ use std::sync::Arc;
 const MANY: usize = 500;
 /// The longest side of a picture for an AI to look at, in pixels.
 const PICTURE: f64 = 1400.0;
+/// The longest side of an added image, unless a size is given.
+const IMAGE: f64 = 500.0;
 
 type Answer = Result<Value, String>;
 
@@ -32,6 +35,7 @@ pub const INSTRUCTIONS: &str = "Draws in Excalidraw RS, a hand-drawn style white
 the user sees every change right away and can undo it. For flowcharts, architecture, processes, mind maps and other \
 boxes with arrows, use create_diagram: it places everything itself. Use add_elements for anything else, with \
 positions of your own: x grows to the right, y downwards, in pixels, and a box with a short label is about 160x70. \
+It also adds images, from files on this computer. \
 Look at the result with view_drawing and correct overlaps with update_elements. Call get_drawing first when the user \
 refers to what's already there. The user's own work is in the same drawing, so only change or delete what they asked for. \
 Several drawings can be open in tabs; all of this is about the one in front.";
@@ -75,14 +79,15 @@ pub fn tools() -> Value {
     };
     let element = schema(
         Value::Object(with(json!({
-            "type": { "type": "string", "enum": ["rectangle", "diamond", "ellipse", "text", "arrow", "line", "freedraw", "sticky_note", "frame"] },
+            "type": { "type": "string", "enum": ["rectangle", "diamond", "ellipse", "text", "arrow", "line", "freedraw", "sticky_note", "frame", "image"] },
             "id": { "type": "string", "description": "A name of your choice, to connect arrows to it or change it later" },
             "from": { "type": "string", "description": "For arrows: the id of the shape it starts at. It stays attached" },
             "to": { "type": "string", "description": "For arrows: the id of the shape it points to" },
             "points": points,
+            "path": { "type": "string", "description": "For images: the full path of a PNG, JPEG, GIF, WebP, BMP or SVG file. With only a width or a height the image keeps its proportions, and with neither it's at most 500 large" },
             "arrow_type": { "type": "string", "enum": ["straight", "curved", "elbow"] },
             "heads": { "type": "string", "enum": ["end", "start", "both", "none"] },
-            "rounded": { "type": "boolean", "description": "Rounded corners, the default" },
+            "rounded": { "type": "boolean", "description": "Rounded corners, the default except for images" },
             "group": { "type": "string", "description": "Elements with the same name here are grouped" },
         }))),
         &["type"],
@@ -121,7 +126,7 @@ pub fn tools() -> Value {
                 "x": { "type": "number" }, "y": { "type": "number" },
             }), &["nodes"]), false, false),
         tool("add_elements", "Add to the drawing",
-            "Adds shapes, texts, arrows, lines, sticky notes and frames at positions you choose. Arrows with from and to attach to those shapes and need no positions. Shapes without a size fit their text.",
+            "Adds shapes, texts, arrows, lines, sticky notes, frames and images at positions you choose. Arrows with from and to attach to those shapes and need no positions. Shapes without a size fit their text.",
             schema(json!({ "elements": { "type": "array", "minItems": 1, "items": element } }), &["elements"]), false, false),
         tool("update_elements", "Change elements",
             "Moves, resizes, rewrites or restyles existing elements. Only what's given changes. Attached arrows follow.",
@@ -450,7 +455,51 @@ fn add_box(ed: &mut Editor, kind: Kind, v: &Value) -> Result<String, String> {
     Ok(id)
 }
 
-const KINDS: [(&str, Kind); 9] = [
+fn add_image(ed: &mut Editor, images: &Images, v: &Value) -> Result<String, String> {
+    let (Some(x), Some(y)) = (number(v, "x")?, number(v, "y")?) else {
+        return Err("x and y are needed".into());
+    };
+    if string(v, "text")?.is_some_and(|s| !s.is_empty()) {
+        return Err("Images can't have a text, add one next to it".into());
+    }
+    let path = local_path(string(v, "path")?.ok_or("An image needs a path")?)?;
+    let mime = image_type(&path).ok_or("Only PNG, JPEG, GIF, WebP, BMP and SVG files can be added as images")?;
+    if !path.is_file() {
+        return Err(format!("There's no file {}", path.display()));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("{} can't be read: {e}", path.display()))?;
+    let file = FileData::from_bytes(mime, &bytes);
+    let files = Files::from([(file.id.clone(), Arc::new(file))]);
+    let (id, file) = files.first_key_value().expect("just put there");
+    let size = images.get(id, &files).and_then(|_| images.natural_size(id, &files));
+    let (w, h) = size.ok_or_else(|| format!("{} isn't an image that can be read", path.display()))?;
+    let mut e = ed.new_element(Kind::Image, [x, y]);
+    if let Some(id) = new_name(ed, v)? {
+        e.id = id;
+    }
+    restyle(&mut e, v)?;
+    if v["rounded"] == true {
+        e.roundness = Some(Roundness { kind: 3, value: None });
+    }
+    if let Some(a) = number(v, "angle")? {
+        e.angle = a.to_radians().rem_euclid(std::f64::consts::TAU);
+    }
+    (e.width, e.height) = match (number(v, "width")?, number(v, "height")?) {
+        (Some(width), Some(height)) => (width, height),
+        (Some(width), None) => (width, width * h / w),
+        (None, Some(height)) => (height * w / h, height),
+        (None, None) => {
+            let k = (IMAGE / w.max(h)).min(1.0);
+            (w * k, h * k)
+        }
+    };
+    (e.width, e.height) = (e.width.max(1.0), e.height.max(1.0));
+    e.file_id = Some(id.clone());
+    ed.scene.files.insert(id.clone(), file.clone());
+    Ok(ed.add(e))
+}
+
+const KINDS: [(&str, Kind); 10] = [
     ("rectangle", Kind::Rectangle),
     ("diamond", Kind::Diamond),
     ("ellipse", Kind::Ellipse),
@@ -460,9 +509,10 @@ const KINDS: [(&str, Kind); 9] = [
     ("freedraw", Kind::Freedraw),
     ("sticky_note", Kind::StickyNote),
     ("frame", Kind::Frame),
+    ("image", Kind::Image),
 ];
 
-fn add_elements(ed: &mut Editor, args: &Value) -> Result<(Vec<String>, Value), String> {
+fn add_elements(ed: &mut Editor, images: &Images, args: &Value) -> Result<(Vec<String>, Value), String> {
     let specs = list(args, "elements")?;
     if specs.is_empty() {
         return Err("elements is empty".into());
@@ -473,13 +523,20 @@ fn add_elements(ed: &mut Editor, args: &Value) -> Result<(Vec<String>, Value), S
         let name = string(v, "type")?.unwrap_or_default();
         let kind = KINDS.iter().find(|k| k.0 == name).map(|k| k.1.clone());
         kinds.push(kind.ok_or_else(|| format!("elements[{i}]: \"{name}\" isn't a type that can be drawn"))?);
+        if kinds[i] != Kind::Image && !v["path"].is_null() {
+            return Err(format!("elements[{i}]: Only images have a path"));
+        }
     }
     // shapes first, for arrows to attach to
     let lines = |k: &Kind| matches!(k, Kind::Arrow | Kind::Line | Kind::Freedraw);
     for pass in [false, true] {
         for (i, v) in specs.iter().enumerate().filter(|(i, _)| lines(&kinds[*i]) == pass) {
             let kind = kinds[i].clone();
-            let added = if pass { add_line(ed, kind, v, &[]) } else { add_box(ed, kind, v) };
+            let added = match kind {
+                Kind::Image => add_image(ed, images, v),
+                _ if pass => add_line(ed, kind, v, &[]),
+                _ => add_box(ed, kind, v),
+            };
             ids[i] = added.map_err(|e| format!("elements[{i}]: {e}"))?;
         }
     }
@@ -773,13 +830,13 @@ impl App {
             "view_drawing" => self.picture(args),
             "create_diagram" | "add_elements" | "update_elements" | "delete_elements" => {
                 self.ed.commit();
-                let before = (self.ed.scene.elements.clone(), self.ed.selected.clone());
+                let before = (self.ed.scene.elements.clone(), self.ed.selected.clone(), self.ed.scene.files.clone());
                 // not in whatever colours the user has at the moment
                 let style = std::mem::take(&mut self.ed.style);
                 let group = self.ed.open_group.take();
                 let done = match tool {
                     "create_diagram" => create_diagram(&mut self.ed, args),
-                    "add_elements" => add_elements(&mut self.ed, args),
+                    "add_elements" => add_elements(&mut self.ed, &self.canvas.images, args),
                     "update_elements" => update_elements(&mut self.ed, args),
                     _ => ids_of(&self.ed, args).and_then(|ids| {
                         if let Some(l) = ids.iter().find(|i| self.ed.get(i).is_some_and(|e| e.locked)) {
@@ -795,7 +852,7 @@ impl App {
                     Ok(d) => d,
                     Err(e) => {
                         // all or nothing
-                        (self.ed.scene.elements, self.ed.selected) = before;
+                        (self.ed.scene.elements, self.ed.selected, self.ed.scene.files) = before;
                         return Err(format!("{e}. Nothing was changed."));
                     }
                 };
@@ -904,16 +961,21 @@ impl App {
 
 fn drawing_path(args: &Value) -> Result<Option<PathBuf>, String> {
     let Some(p) = string(args, "path")? else { return Ok(None) };
+    let path = local_path(p)?;
+    if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("excalidraw")) {
+        return Err("Only .excalidraw files can be used".into());
+    }
+    Ok(Some(path))
+}
+
+fn local_path(p: &str) -> Result<PathBuf, String> {
     let path = Path::new(p);
     if !path.is_absolute() {
         return Err(format!("\"{p}\" isn't a full path"));
-    }
-    if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("excalidraw")) {
-        return Err("Only .excalidraw files can be used".into());
     }
     // reaching for another computer could give away the user's sign-in. On Linux a path can't do that
     if cfg!(windows) && !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_))) {
         return Err("Only files on this computer's drives can be used".into());
     }
-    Ok(Some(path.into()))
+    Ok(path.into())
 }

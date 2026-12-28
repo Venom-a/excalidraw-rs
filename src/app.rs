@@ -1171,15 +1171,7 @@ impl App {
     }
 
     pub fn insert_image_file(&mut self, ctx: &Context, path: &Path, at: Pt) {
-        let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-        let mime = match ext.as_str() {
-            "jpg" | "jpeg" => "image/jpeg",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            "bmp" => "image/bmp",
-            "svg" => "image/svg+xml",
-            _ => "image/png",
-        };
+        let mime = image_type(path).unwrap_or("image/png");
         match std::fs::read(path) {
             Ok(b) => self.insert_image(ctx, mime, &b, at),
             Err(e) => self.say(ctx, cant_open(&file_name(path), &e.to_string())),
