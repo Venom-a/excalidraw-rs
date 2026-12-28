@@ -13,8 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH CARGO_TARGET_DIR=/target
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -c clippy --default-toolchain 1.100.1
-# what opens an AppImage, which is put in front of the app's files
-RUN apt-get update && apt-get install -y --no-install-recommends squashfs-tools desktop-file-utils \
+# what opens an AppImage, which is put in front of the app's files, and what lists its parts for updates
+RUN apt-get update && apt-get install -y --no-install-recommends squashfs-tools desktop-file-utils zsync \
     && rm -rf /var/lib/apt/lists/* && mkdir /opt/appimage && cd /opt/appimage \
     && curl -sSfL -o runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
     && echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime" | sha256sum -c \

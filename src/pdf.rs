@@ -1,7 +1,7 @@
 //! PDF export: a page for each slide, drawn with lines and curves, so it's sharp at any size.
 
 use crate::color::{self, Rgba};
-use crate::export::{Page, shown_part};
+use crate::export::{Page, Paper, shown_part};
 use crate::geom::*;
 use crate::model::Element;
 use crate::raster::{self, Context};
@@ -174,6 +174,9 @@ impl Doc<'_> {
     fn element(&mut self, e: &Element, page: &Page) -> String {
         let at = |b: Bounds| b.translate([-page.bounds.x1, -page.bounds.y1]);
         let mut out = String::from("q\n");
+        if let Some(f) = page.elements.iter().find(|f| e.frame_id.as_ref() == Some(&f.id)) {
+            out += &format!("{}W n\n", rect(at(shape::unrotated_bounds(f))));
+        }
         if let Some(hole) = raster::label_hole(e, &page.elements) {
             out += &format!("{}{}W* n\n", rect(at(page.bounds)), rect(at(hole)));
         }
@@ -200,29 +203,34 @@ impl Doc<'_> {
         format!("q\n{alpha}/X{form} Do\nQ\n")
     }
 
-    fn page(&mut self, page: &Page, background: Option<Rgba>) -> usize {
+    fn page(&mut self, page: &Page, paper: Paper, background: Option<Rgba>) -> usize {
         let (w, h) = (page.bounds.width().max(1.0), page.bounds.height().max(1.0));
         let k = UNIT.min(LARGEST / w.max(h));
-        // here y grows upwards
-        let mut s = String::from("/R gs\n") + &matrix([k, 0.0, 0.0, -k, 0.0, h * k]);
+        // in the middle of the paper, as large as it can be there
+        let (pw, ph) = paper.page(w, h).unwrap_or((w * k, h * k));
+        let k = if paper == Paper::AsDrawn { k } else { (pw / w).min(ph / h) };
+        let mut s = String::from("/R gs\n");
         if let Some(c) = background {
-            s += &format!("q\n{}{} rg\n0 0 {} {} re f\nQ\n", self.alpha(c.3), rgb(c), real(w), real(h));
+            s += &format!("q\n{}{} rg\n0 0 {} {} re f\nQ\n", self.alpha(c.3), rgb(c), real(pw), real(ph));
         }
+        // here y grows upwards
+        s += &matrix([k, 0.0, 0.0, -k, (pw - w * k) / 2.0, (ph + h * k) / 2.0]);
+        s += &format!("0 0 {} {} re W n\n", real(w), real(h));
         for e in &page.elements {
             s += &self.element(e, page);
         }
         let content = self.stream("", s.as_bytes());
         self.add(format!(
             "<< /Type /Page /Parent {PAGES} 0 R /MediaBox [0 0 {} {}] /Resources {RESOURCES} 0 R /Contents {content} 0 R >>",
-            real(w * k), real(h * k)
+            real(pw), real(ph)
         ))
     }
 }
 
-pub fn pdf(pages: &[Page], title: &str, background: bool, cx: &Context) -> Vec<u8> {
+pub fn pdf(pages: &[Page], title: &str, paper: Paper, background: bool, cx: &Context) -> Vec<u8> {
     let mut d = Doc { cx, objects: vec![vec![]; INFO], images: HashMap::new(), forms: vec![], alphas: BTreeSet::new() };
     let background = background.then(|| color::resolve(cx.canvas, cx.dark));
-    let made: Vec<String> = pages.iter().map(|p| format!("{} 0 R", d.page(p, background))).collect();
+    let made: Vec<String> = pages.iter().map(|p| format!("{} 0 R", d.page(p, paper, background))).collect();
     d.objects[CATALOG - 1] = format!("<< /Type /Catalog /Pages {PAGES} 0 R >>").into();
     d.objects[PAGES - 1] = format!("<< /Type /Pages /Count {} /Kids [{}] >>", made.len(), made.join(" ")).into();
     let used = d.images.values().flatten().chain(&d.forms);

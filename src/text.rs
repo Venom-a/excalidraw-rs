@@ -35,8 +35,9 @@ const EXCALIFONT: &[&[u8]] = &[
     font!("Excalifont-6.ttf"),
 ];
 const NUNITO: &[&[u8]] = &[
-    font!("Nunito-0.ttf"),
+    // the others have an A as well, which wouldn't go together with what's around it
     font!("Nunito-1.ttf"),
+    font!("Nunito-0.ttf"),
     font!("Nunito-2.ttf"),
     font!("Nunito-3.ttf"),
     font!("Nunito-4.ttf"),
@@ -276,9 +277,11 @@ impl Fonts {
                     let marked = chars.peek() == Some(&'\u{fe0f}') || (before == '\u{200d}' && matches!(c, '\u{2600}'..='\u{27bf}'));
                     let emoji = !system::EMOJI.is_empty() && (('\u{1f000}'..'\u{20000}').contains(&c) || marked);
                     before = c;
-                    let joins = c.is_whitespace() || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0f}' | '\u{20e3}' | '\u{e0020}'..='\u{e007f}');
+                    let joins = matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0f}' | '\u{20e3}' | '\u{e0020}'..='\u{e007f}');
                     match parts.last_mut() {
                         Some((_, s)) if joins => s.push(c),
+                        // a space too, if the font has one
+                        Some((f, s)) if c.is_whitespace() && f.glyph_index(c).is_some() => s.push(c),
                         last => {
                             let face = self.face_for(&family, c, emoji);
                             match last {
@@ -488,6 +491,20 @@ mod tests {
         }
         // without the mark it's a character like others
         assert!(line_width(5, 20.0, "1") < one / 2.0);
+    }
+
+    /// The fonts are in parts, and not all of them have a space.
+    #[test]
+    fn spaces_are_never_boxes() {
+        let mut bad = vec![];
+        for font in [1, 2, 3, 5, 6, 7, 8] {
+            for s in ["A cell", "Привет мир", "zażółć gęślą ł a", "Ă b", "đi đâu", "₫ 5", "Ελλάδα και", "مرحبا بك", "漢字 です"] {
+                if STATE.with_borrow_mut(|f| f.line(font, s).glyphs.iter().any(|g| g.id == 0)) {
+                    bad.push((font, s));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 
     #[test]

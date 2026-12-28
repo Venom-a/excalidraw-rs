@@ -49,6 +49,7 @@ pub enum Action {
     Undo,
     Redo,
     SelectAll,
+    ClearCanvas,
     CopyPng,
     CopySvg,
     CopyStyle,
@@ -56,11 +57,37 @@ pub enum Action {
     Duplicate,
     Group,
     Ungroup,
+    /// Adds a link to an element, or changes it.
+    Link,
+    /// Shows the points of a line or an arrow.
+    EditLine,
     Order(Order),
     Align(Align),
     FlipX,
     FlipY,
     Lock,
+    /// Finds texts on the canvas.
+    Find,
+    /// A colour from the canvas: for the stroke, or else the background.
+    Pick(bool),
+    /// Opens the colours: of the stroke, or else the background.
+    Colors(bool),
+    Fonts,
+    /// By so many screens to the right and down.
+    Page(i8, i8),
+    /// The exact size and place.
+    Numbers,
+    /// Finds anything the app does.
+    Palette,
+    PastePlain,
+    InsertChart,
+    SmallerText,
+    BiggerText,
+    /// In a shape or a frame, or out of it.
+    Wrap,
+    AutoSize,
+    /// Horizontally or not.
+    Distribute(bool),
 }
 
 /// Where it is in the list.
@@ -83,7 +110,7 @@ pub struct Shortcut {
 }
 
 /// Everything that can have a shortcut, in the order it's listed.
-pub const SHORTCUTS: [Shortcut; 67] = {
+pub const SHORTCUTS: [Shortcut; 90] = {
     const fn tool(tool: Tool, id: &'static str, keys: &'static str) -> Shortcut {
         Shortcut { action: Action::Tool(tool), section: Section::Tools, id, name: ("", ""), keys }
     }
@@ -107,7 +134,7 @@ pub const SHORTCUTS: [Shortcut; 67] = {
         tool(Tool::Sketch, "draw_to_shape", "Shift+X"),
         tool(Tool::Text, "text", "T"),
         tool(Tool::Note, "note", "N"),
-        tool(Tool::Image, "image", ""),
+        tool(Tool::Image, "image", "9"),
         tool(Tool::Frame, "frame", "F"),
         tool(Tool::Embed, "embed", ""),
         tool(Tool::Fill, "fill", "B"),
@@ -120,6 +147,20 @@ pub const SHORTCUTS: [Shortcut; 67] = {
             id: "keep_tool",
             name: ("toolBar.lock", "Keep selected tool active after drawing"),
             keys: "Q",
+        },
+        Shortcut {
+            action: A::EditLine,
+            section: Section::Tools,
+            id: "edit_line",
+            name: ("helpDialog.editLineArrowPoints", "Edit line/arrow points"),
+            keys: "Ctrl+Enter",
+        },
+        Shortcut {
+            action: A::InsertChart,
+            section: Section::Tools,
+            id: "insert_chart",
+            name: ("app.insert_chart", "Insert chart..."),
+            keys: "",
         },
         view(A::ZoomIn, "zoom_in", "buttons.zoomIn", "Zoom in", "Ctrl++"),
         view(A::ZoomOut, "zoom_out", "buttons.zoomOut", "Zoom out", "Ctrl+-"),
@@ -137,7 +178,14 @@ pub const SHORTCUTS: [Shortcut; 67] = {
         view(A::Present, "present", "app.present", "Start presentation", "F5"),
         view(A::Slides, "slides", "app.slides", "Slides", "F4"),
         view(A::Library, "library", "toolBar.library", "Library", "F6"),
-        view(A::Preferences, "preferences", "labels.preferences", "Preferences", "Ctrl+K"),
+        view(A::Page(0, -1), "page_up", "app.page_up", "One screen up", "PageUp"),
+        view(A::Page(0, 1), "page_down", "app.page_down", "One screen down", "PageDown"),
+        view(A::Page(-1, 0), "page_left", "app.page_left", "One screen to the left", "Shift+PageUp"),
+        view(A::Page(1, 0), "page_right", "app.page_right", "One screen to the right", "Shift+PageDown"),
+        view(A::Numbers, "properties", "stats.fullTitle", "Canvas & Shape properties", "Alt+/"),
+        view(A::Palette, "command_palette", "commandPalette.title", "Command palette", "Ctrl+/"),
+        view(A::Find, "find", "search.title", "Find on canvas", "Ctrl+F"),
+        view(A::Preferences, "preferences", "labels.preferences", "Preferences", "Ctrl+,"),
         view(A::Shortcuts, "shortcuts", "helpDialog.shortcuts", "Keyboard shortcuts", "?"),
         edit(A::New, "new", "app.new", "New", "Ctrl+N"),
         edit(A::Open, "open", "buttons.load", "Open", "Ctrl+O"),
@@ -150,13 +198,16 @@ pub const SHORTCUTS: [Shortcut; 67] = {
         edit(A::Undo, "undo", "buttons.undo", "Undo", "Ctrl+Z"),
         edit(A::Redo, "redo", "buttons.redo", "Redo", "Ctrl+Shift+Z"),
         edit(A::SelectAll, "select_all", "labels.selectAll", "Select all", "Ctrl+A"),
+        edit(A::ClearCanvas, "clear_canvas", "labels.clearCanvas", "Clear canvas", "Ctrl+Delete"),
         edit(A::CopyPng, "copy_as_png", "labels.copyAsPng", "Copy to clipboard as PNG", "Alt+Shift+C"),
         edit(A::CopySvg, "copy_as_svg", "labels.copyAsSvg", "Copy to clipboard as SVG", ""),
         edit(A::CopyStyle, "copy_styles", "labels.copyStyles", "Copy styles", "Ctrl+Alt+C"),
         edit(A::PasteStyle, "paste_styles", "labels.pasteStyles", "Paste styles", "Ctrl+Alt+V"),
+        edit(A::PastePlain, "paste_as_plaintext", "labels.pasteAsPlaintext", "Paste as plaintext", "Ctrl+Shift+V"),
         edit(A::Duplicate, "duplicate", "labels.duplicateSelection", "Duplicate", "Ctrl+D"),
         edit(A::Group, "group", "labels.group", "Group selection", "Ctrl+G"),
         edit(A::Ungroup, "ungroup", "labels.ungroup", "Ungroup selection", "Ctrl+Shift+G"),
+        edit(A::Link, "link", "toolBar.link", "Add / Update link for a selected shape", "Ctrl+K"),
         edit(A::Order(Order::Back), "send_to_back", "labels.sendToBack", "Send to back", "Ctrl+Shift+["),
         edit(A::Order(Order::Backward), "send_backward", "labels.sendBackward", "Send backward", "Ctrl+["),
         edit(A::Order(Order::Forward), "bring_forward", "labels.bringForward", "Bring forward", "Ctrl+]"),
@@ -167,9 +218,36 @@ pub const SHORTCUTS: [Shortcut; 67] = {
         edit(A::Align(Align::Bottom), "align_bottom", "labels.alignBottom", "Align bottom", "Ctrl+Shift+Down"),
         edit(A::FlipX, "flip_horizontal", "labels.flipHorizontal", "Flip horizontal", "Shift+H"),
         edit(A::FlipY, "flip_vertical", "labels.flipVertical", "Flip vertical", "Shift+V"),
+        edit(A::Distribute(true), "distribute_horizontally", "labels.distributeHorizontally", "Distribute horizontally", "Alt+H"),
+        edit(A::Distribute(false), "distribute_vertically", "labels.distributeVertically", "Distribute vertically", "Alt+V"),
+        edit(A::Wrap, "wrap", "labels.toggleWrap", "Wrap or unwrap selection", "W"),
+        edit(A::AutoSize, "text_auto_resize", "labels.toggleAutoResize", "Toggle text auto-resizing", "Alt+W"),
+        edit(A::SmallerText, "decrease_font_size", "labels.decreaseFontSize", "Decrease font size", "Ctrl+Shift+,"),
+        edit(A::BiggerText, "increase_font_size", "labels.increaseFontSize", "Increase font size", "Ctrl+Shift+."),
+        edit(A::Fonts, "fonts", "labels.showFonts", "Show font picker", "Shift+F"),
+        edit(A::Colors(true), "stroke_colors", "labels.showStroke", "Show stroke color picker", "S"),
+        edit(A::Colors(false), "background_colors", "labels.showBackground", "Show background color picker", "G"),
+        edit(A::Pick(false), "pick_background", "app.pick_background", "Pick background colour from canvas", "I"),
+        edit(A::Pick(true), "pick_stroke", "app.pick_stroke", "Pick stroke colour from canvas", "Shift+S"),
         edit(A::Lock, "lock", "helpDialog.toggleElementLock", "Lock selection", "Ctrl+Shift+L"),
     ]
 };
+
+/// Some have a second one, as in the original.
+const SECOND: [(Action, &str); 12] = [
+    (Action::Tool(Tool::Select), "1"),
+    (Action::Tool(Tool::Rectangle), "2"),
+    (Action::Tool(Tool::Diamond), "3"),
+    (Action::Tool(Tool::Ellipse), "4"),
+    (Action::Tool(Tool::Arrow), "5"),
+    (Action::Tool(Tool::Line), "6"),
+    (Action::Tool(Tool::Draw), "7"),
+    (Action::Tool(Tool::Text), "8"),
+    (Action::Tool(Tool::Eraser), "0"),
+    (Action::Palette, "Ctrl+Shift+P"),
+    (Action::Redo, "Ctrl+Y"),
+    (Action::Pick(false), "Shift+G"),
+];
 
 impl Action {
     fn text(self) -> (&'static str, &'static str) {
@@ -200,17 +278,22 @@ impl Action {
         ALL[self.place()]
     }
 
+    fn second_keys(self) -> Option<Combo> {
+        static ALL: LazyLock<Vec<(Action, Option<Combo>)>> = LazyLock::new(|| SECOND.map(|(a, k)| (a, Combo::parse(k))).into());
+        ALL.iter().find(|(a, _)| *a == self)?.1
+    }
+
     /// These are of use on the page that's there while no drawing is open.
     pub fn works_without_drawing(self) -> bool {
         use Action::*;
-        matches!(self, New | Open | Preferences | Shortcuts | Dark)
+        matches!(self, New | Open | Preferences | Shortcuts | Dark | Palette)
     }
 
     /// These don't change the drawing.
     pub fn works_in_view_mode(self) -> bool {
         use Action::*;
         let tool = matches!(self, Tool(crate::app::Tool::Hand | crate::app::Tool::Laser));
-        let view = matches!(self, ZoomIn | ZoomOut | ResetZoom | Fit | FitSelection | Grid | Zen | View | Minimap | Present);
+        let view = matches!(self, ZoomIn | ZoomOut | ResetZoom | Fit | FitSelection | Grid | Zen | View | Minimap | Present | Page(..) | Numbers);
         let file = matches!(self, Save | SaveAs | Close | NextTab | PreviousTab | Export | CopyPng | CopySvg);
         tool || view || file || self.works_without_drawing()
     }
@@ -218,7 +301,12 @@ impl Action {
     /// These are of use while writing a text as well.
     pub fn works_while_typing(self) -> bool {
         use Action::*;
-        matches!(self, New | Open | Save | SaveAs | Close | NextTab | PreviousTab | Preferences)
+        matches!(self, New | Open | Save | SaveAs | Close | NextTab | PreviousTab | Preferences | Find | Palette)
+    }
+
+    /// And these while writing on the canvas.
+    pub fn changes_text(self) -> bool {
+        matches!(self, Action::SmallerText | Action::BiggerText | Action::AutoSize)
     }
 }
 
@@ -269,6 +357,13 @@ fn is_character(k: Key) -> bool {
     key_name(k).len() == 1
 }
 
+/// Signs that take no Shift on an American keyboard. Not the semicolon: that's what Shift and the
+/// comma make on many others.
+fn has_own_key(k: Key) -> bool {
+    use Key::*;
+    matches!(k, Comma | Period | Slash | Quote | Minus | Equals | OpenBracket | CloseBracket | Backslash | Backtick)
+}
+
 impl Combo {
     pub fn new(key: Key, m: Modifiers) -> Self {
         // the same key on most keyboards; and whether these take Shift depends on the keyboard
@@ -277,19 +372,26 @@ impl Combo {
         Combo { ctrl: m.command, alt: m.alt, shift, key }
     }
 
-    /// What was pressed, and what else that may stand for: signs are on other keys, or missing,
-    /// on many keyboards, so that the place of a key counts too.
-    pub fn pressed(key: Key, physical: Option<Key>, m: Modifiers) -> (Combo, Option<Combo>) {
+    /// What was pressed, and what else that may stand for, the likeliest first: signs are on other
+    /// keys, or missing, on many keyboards, so that the place of a key counts too.
+    pub fn pressed(key: Key, physical: Option<Key>, m: Modifiers) -> Vec<Combo> {
         let has_place = |p: &Key| is_character(key) && is_character(*p) && !is_letter(key) && !is_letter(*p);
         let place = physical.filter(has_place);
         if m.shift && key == Key::Slash && place.is_none_or(|p| p == key) {
-            return (Combo::new(Key::Questionmark, m), None);
+            return vec![Combo::new(Key::Questionmark, m)];
         }
+        let with_more = m.shift && (m.command || m.alt);
         match place {
+            // some signs only come with Shift, like the / of French and German keyboards
+            Some(p) if with_more && p != key && has_own_key(key) => {
+                vec![Combo::new(key, m), Combo::new(key, Modifiers { shift: false, ..m }), Combo::new(p, m)]
+            }
             // Shift+1 rather than the sign that makes
-            Some(p) if m.shift && !matches!(key, Key::Questionmark | Key::Plus) => (Combo::new(p, m), None),
-            Some(p) if p != key => (Combo::new(key, m), Some(Combo::new(p, m))),
-            _ => (Combo::new(key, m), None),
+            Some(p) if m.shift && !matches!(key, Key::Questionmark | Key::Plus) => vec![Combo::new(p, m)],
+            Some(p) if p != key => vec![Combo::new(key, m), Combo::new(p, m)],
+            // French keyboards have the comma there, and this is what it makes with Shift
+            None if with_more && key == Key::Questionmark && physical == Some(Key::M) => vec![Combo::new(Key::Comma, m)],
+            _ => vec![Combo::new(key, m)],
         }
     }
 
@@ -303,9 +405,15 @@ impl Combo {
             // cut, copy and paste
             Key::C | Key::X | Key::V => !self.ctrl || self.alt || self.shift,
             Key::F4 => !self.alt,
-            // move the selection, or go from button to button
-            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Tab => self.ctrl,
+            // move the selection, or make flowcharts
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => self.ctrl && (self.shift || self.alt),
+            // goes from button to button
+            Key::Tab => self.ctrl,
             Key::Home | Key::End | Key::PageUp | Key::PageDown => true,
+            // alone they delete the selection
+            Key::Delete | Key::Backspace => self.ctrl,
+            // alone it's for writing in a shape
+            Key::Enter => self.ctrl,
             k => is_character(k) || (Key::F1..=Key::F24).contains(&k),
         }
     }
@@ -313,7 +421,7 @@ impl Combo {
     /// Whether it's of no use for writing.
     pub fn is_free_while_typing(self) -> bool {
         use Key::*;
-        let edits = matches!(self.key, A | Y | Z | ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Home | End);
+        let edits = matches!(self.key, A | Y | Z | ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Home | End | Delete | Backspace | Enter);
         self.ctrl && !self.alt && !edits || (F1..=F24).contains(&self.key)
     }
 
@@ -387,6 +495,11 @@ impl Keys {
         action.default_keys().filter(|d| !self.0.iter().any(|(_, c)| c.as_ref() == Some(d)))
     }
 
+    /// The second one, which goes when the user changes the first, or has it for something else.
+    pub fn second(&self, action: Action) -> Option<Combo> {
+        action.second_keys().filter(|s| !self.0.iter().any(|(a, c)| *a == action || c.as_ref() == Some(s)))
+    }
+
     /// Empty if it has none.
     pub fn label(&self, action: Action) -> String {
         self.get(action).map_or(String::new(), Combo::label)
@@ -394,13 +507,12 @@ impl Keys {
 
     /// What has this shortcut.
     pub fn user(&self, combo: Combo) -> Option<Action> {
-        SHORTCUTS.iter().map(|s| s.action).find(|a| self.get(*a) == Some(combo))
+        SHORTCUTS.iter().map(|s| s.action).find(|a| self.get(*a) == Some(combo) || self.second(*a) == Some(combo))
     }
 
     /// What a press of a key is to do.
     pub fn find(&self, key: Key, physical: Option<Key>, m: Modifiers) -> Option<Action> {
-        let (first, second) = Combo::pressed(key, physical, m);
-        self.user(first).or_else(|| self.user(second?))
+        Combo::pressed(key, physical, m).into_iter().find_map(|c| self.user(c))
     }
 
     /// Gives it a shortcut, taking that from what had it.
@@ -438,7 +550,7 @@ mod tests {
     const SHIFT: Modifiers = Modifiers::SHIFT;
 
     fn no_two_the_same(k: &Keys) {
-        let all: Vec<Combo> = SHORTCUTS.iter().filter_map(|s| k.get(s.action)).collect();
+        let all: Vec<Combo> = SHORTCUTS.iter().flat_map(|s| [k.get(s.action), k.second(s.action)]).flatten().collect();
         for (i, c) in all.iter().enumerate() {
             assert!(!all[..i].contains(c), "{c:?}");
         }
@@ -454,6 +566,10 @@ mod tests {
             assert!(k.get(s.action).is_none_or(Combo::is_free), "{}", s.id);
             assert!(!s.action.works_while_typing() || k.get(s.action).unwrap().is_free_while_typing(), "{}", s.id);
             assert!(!s.action.name().is_empty());
+        }
+        for (a, keys) in SECOND {
+            assert_eq!(k.second(a).map(Combo::label).as_deref(), Some(keys));
+            assert!(k.second(a).is_some_and(Combo::is_free), "{keys}");
         }
         assert!(TOOLS.iter().all(|i| SHORTCUTS.iter().any(|s| s.action == Action::Tool(i.tool))));
     }
@@ -481,6 +597,30 @@ mod tests {
         assert!(SHORTCUTS.iter().all(|s| again.get(s.action) == k.get(s.action)));
         k.reset();
         assert!(!k.any_changed() && k.get(Action::Undo) == Combo::parse("Ctrl+Z"));
+    }
+
+    #[test]
+    fn a_second_shortcut_gives_way() {
+        let mut k = Keys::default();
+        let y = Combo::parse("Ctrl+Y");
+        assert_eq!((k.user(y.unwrap()), k.find(Key::Z, None, CTRL | SHIFT)), (Some(Action::Redo), Some(Action::Redo)));
+        // to something else that's given it
+        k.set(Action::Grid, y);
+        no_two_the_same(&k);
+        assert_eq!((k.user(y.unwrap()), k.second(Action::Redo)), (Some(Action::Grid), None));
+        assert_eq!(k.label(Action::Redo), "Ctrl+Shift+Z");
+        k.set(Action::Grid, Combo::parse("Ctrl+'"));
+        assert_eq!(k.second(Action::Redo), y);
+        // and to what's chosen instead of the first
+        k.set(Action::Redo, Combo::parse("Ctrl+U"));
+        assert_eq!((k.second(Action::Redo), k.user(y.unwrap())), (None, None));
+        k.set(Action::Redo, y);
+        no_two_the_same(&k);
+        assert_eq!((k.get(Action::Redo), k.find(Key::Z, None, CTRL | SHIFT)), (y, None));
+        k.set(Action::Redo, None);
+        assert_eq!(k.user(y.unwrap()), None);
+        k.reset();
+        assert_eq!(k.second(Action::Redo), y);
     }
 
     #[test]
@@ -518,6 +658,31 @@ mod tests {
         // French: A is where Q is, and digits need Shift
         assert_eq!(find(Key::A, Key::Q, Modifiers::NONE), Some(Action::Tool(Tool::Arrow)));
         assert_eq!(find(Key::Num1, Key::Num1, SHIFT), Some(Action::Fit));
+        // without it there are signs on them, and a few of those are known
+        assert_eq!(find(Key::Num1, Key::Num1, Modifiers::NONE), Some(Action::Tool(Tool::Select)));
+        assert_eq!(find(Key::Quote, Key::Num4, Modifiers::NONE), Some(Action::Tool(Tool::Ellipse)));
+        assert_eq!(find(Key::Minus, Key::Num6, Modifiers::NONE), Some(Action::Tool(Tool::Line)));
+        assert_eq!(find(Key::Comma, Key::M, CTRL), Some(Action::Preferences));
+        // the / . and , of French ones: Shift and the keys of . , and M
+        let shift_alt = Modifiers::ALT | SHIFT;
+        assert_eq!(find(Key::Slash, Key::Period, shift_ctrl), Some(Action::Palette));
+        assert_eq!(find(Key::Slash, Key::Period, shift_alt), Some(Action::Numbers));
+        assert_eq!(find(Key::Period, Key::Comma, shift_ctrl), Some(Action::BiggerText));
+        assert_eq!(find(Key::Questionmark, Key::M, shift_ctrl), Some(Action::SmallerText));
+        assert_eq!(find(Key::Questionmark, Key::M, SHIFT), Some(Action::Shortcuts));
+        assert_eq!(find(Key::Num0, Key::Num0, CTRL), Some(Action::ResetZoom));
+        // and of German and American ones
+        assert_eq!(find(Key::Slash, Key::Num7, shift_ctrl), Some(Action::Palette));
+        assert_eq!(find(Key::Colon, Key::Period, shift_ctrl), Some(Action::BiggerText));
+        assert_eq!(find(Key::Semicolon, Key::Comma, shift_ctrl), Some(Action::SmallerText));
+        assert_eq!(find(Key::Period, Key::Period, shift_ctrl), Some(Action::BiggerText));
+        assert_eq!(find(Key::Comma, Key::Comma, shift_ctrl), Some(Action::SmallerText));
+        assert_eq!(find(Key::Slash, Key::Slash, CTRL), Some(Action::Palette));
+        // what's chosen on such a keyboard works there
+        let mut own = Keys::default();
+        let chosen = Combo::pressed(Key::Slash, Some(Key::Period), shift_ctrl)[0];
+        own.set(Action::Grid, Some(chosen));
+        assert_eq!(own.find(Key::Slash, Some(Key::Period), shift_ctrl), Some(Action::Grid));
         let mut none = Keys::default();
         none.set(Action::Tool(Tool::Arrow), None);
         assert_eq!(none.find(Key::A, Some(Key::Q), Modifiers::NONE), None);

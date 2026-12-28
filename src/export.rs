@@ -17,11 +17,57 @@ pub struct Settings {
     pub padding: f64,
     /// Whether slides for PowerPoint are pictures, instead of shapes that can be changed.
     pub pictures: bool,
+    /// Whether each frame gets a page or slide of its own.
+    pub each_frame: bool,
+    pub paper: Paper,
+    /// Whether the drawing goes into the picture, to go on with it later.
+    pub drawing: bool,
+}
+
+/// How large the pages of a PDF are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paper {
+    /// As large as what's on them.
+    AsDrawn,
+    A3,
+    A4,
+    A5,
+    Letter,
+    Legal,
+    Tabloid,
+}
+
+impl Paper {
+    pub const ALL: [Paper; 7] = [Paper::AsDrawn, Paper::A3, Paper::A4, Paper::A5, Paper::Letter, Paper::Legal, Paper::Tabloid];
+
+    /// The page for something this wide and high, in points. It's turned to fit better.
+    pub fn page(self, w: f64, h: f64) -> Option<(f64, f64)> {
+        let mm = |v: f64| v * 72.0 / 25.4;
+        let (short, long) = match self {
+            Paper::AsDrawn => return None,
+            Paper::A3 => (mm(297.0), mm(420.0)),
+            Paper::A4 => (mm(210.0), mm(297.0)),
+            Paper::A5 => (mm(148.0), mm(210.0)),
+            Paper::Letter => (612.0, 792.0),
+            Paper::Legal => (612.0, 1008.0),
+            Paper::Tabloid => (792.0, 1224.0),
+        };
+        Some(if w > h { (long, short) } else { (short, long) })
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { scale: 2.0, background: true, dark: false, padding: 10.0, pictures: false }
+        Settings {
+            scale: 2.0,
+            background: true,
+            dark: false,
+            padding: 10.0,
+            pictures: false,
+            each_frame: true,
+            paper: Paper::AsDrawn,
+            drawing: false,
+        }
     }
 }
 
@@ -87,8 +133,8 @@ pub struct Page {
     pub elements: Vec<Arc<Element>>,
 }
 
-/// A page for each frame, in the order they're presented.
-pub fn pages(elements: &[Arc<Element>], name: &str, padding: f64, cx: &Context) -> Result<Vec<Page>, String> {
+/// A page for each frame, in the order they're presented. Or one with everything.
+pub fn pages(elements: &[Arc<Element>], name: &str, s: &Settings, cx: &Context) -> Result<Vec<Page>, String> {
     if elements.is_empty() {
         return Err(plain("alerts.cannotExportEmptyCanvas", "There is nothing to export.").into());
     }
@@ -97,9 +143,10 @@ pub fn pages(elements: &[Arc<Element>], name: &str, padding: f64, cx: &Context) 
         bounds: shape::unrotated_bounds(f),
         elements: crate::present::contents(elements, f),
     };
-    let mut pages: Vec<Page> = crate::present::slides(elements).iter().map(page).collect();
+    let frames = if s.each_frame { crate::present::slides(elements) } else { vec![] };
+    let mut pages: Vec<Page> = frames.iter().map(page).collect();
     if pages.is_empty() {
-        let bounds = raster::drawn_bounds(elements, cx).expand(padding);
+        let bounds = raster::drawn_bounds(elements, cx).expand(s.padding);
         pages.push(Page { name: name.into(), bounds, elements: elements.to_vec() });
     }
     Ok(pages)
@@ -125,6 +172,7 @@ pub fn svg(
     files: &Files,
     canvas: &str,
     s: &Settings,
+    drawing: Option<&str>,
 ) -> Result<String, String> {
     if elements.is_empty() {
         return Err(plain("alerts.cannotExportEmptyCanvas", "There is nothing to export.").into());
@@ -140,6 +188,7 @@ pub fn svg(
         num(w * s.scale),
         num(h * s.scale)
     );
+    out.extend(drawing.map(crate::embed::for_svg));
     if s.background {
         let c = color::resolve(canvas, s.dark);
         let _ = writeln!(out, "<rect width=\"100%\" height=\"100%\" {}/>", paint_attr("fill", c));
@@ -166,6 +215,11 @@ pub fn svg(
             );
         }
         out.push_str(&clip);
+        // a click on it opens its link
+        let link = crate::hyperlink::link_of(e).map(crate::hyperlink::completed).filter(|l| crate::hyperlink::can_open(l));
+        if let Some(l) = &link {
+            let _ = write!(out, "<a href=\"{}\">", escape(l));
+        }
         out.push_str("<g");
         if clip.contains("<mask") {
             let _ = write!(out, " mask=\"url(#m{i})\"");
@@ -222,7 +276,7 @@ pub fn svg(
                 }
             }
         }
-        out.push_str("</g></g>\n");
+        out.push_str(if link.is_some() { "</g></g></a>\n" } else { "</g></g>\n" });
     }
     out.push_str("</svg>\n");
     Ok(out)

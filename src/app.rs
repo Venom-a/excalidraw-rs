@@ -2,15 +2,24 @@
 
 use crate::ai;
 use crate::canvas::{Canvas, Gesture};
+use crate::chart::Pasted;
 use crate::color;
+use crate::chart_window::ChartWindow;
+use crate::commands::{Commands, Run};
 use crate::connect::{Connections, Places};
 use crate::describe::Describe;
 use crate::editor::{ArrowType, Editor, Snapshot, same_elements, set_arrow_type};
+use crate::embed;
 use crate::export::{self, Settings as ExportSettings};
+use crate::files::FileWindow;
+use crate::find::Find;
+use crate::convert::Switcher;
+use crate::flowchart::Way;
 use crate::geom::*;
 use crate::home::Home;
 use crate::keys::{Action, Combo, Keys};
 use crate::lang::{self, fill, fill_plain, plain, t};
+use crate::hyperlink::LinkBox;
 use crate::library::{Library, is_library};
 use crate::link::Link;
 use crate::minimap::Minimap;
@@ -18,9 +27,12 @@ use crate::model::*;
 use crate::pdf;
 use crate::pptx;
 use crate::preferences::Recording;
+use crate::numbers::Numbers;
+use crate::pick::Picking;
 use crate::present::Slides;
 use crate::raster;
 use crate::shape;
+use crate::side::Side;
 use crate::text;
 use crate::update::Updates;
 use egui::{Context, Key, Modifiers, ViewportCommand};
@@ -84,9 +96,16 @@ pub enum Next {
     Close,
 }
 
+fn svg_of(scene: &Scene, s: &ExportSettings) -> Result<String, String> {
+    // there's no choice of a scale for it
+    let s = ExportSettings { scale: ExportSettings::default().scale, ..*s };
+    let drawing = s.drawing.then(|| scene.to_file());
+    export::svg(&scene.elements, &scene.files, scene.background(), &s, drawing.as_deref())
+}
+
 pub enum Dialog {
     Unsaved(Next),
-    Export { settings: ExportSettings, selection: bool, preview: Option<Preview> },
+    Export { format: Format, settings: ExportSettings, selection: bool, page: usize, preview: Option<Preview> },
     Preferences(Page),
     /// Text to diagram.
     Describe,
@@ -98,12 +117,29 @@ pub enum Dialog {
     /// Asks before taking these out of the library.
     RemoveItems(Vec<String>),
     ResetLibrary,
+    /// What to make of a table that was pasted.
+    Chart(Pasted),
+    /// Makes a chart from numbers that are typed.
+    InsertChart,
+    Commands(Commands),
+    /// A file that couldn't be saved, and what was open before.
+    CantSave { ask: Ask, path: PathBuf, reason: String, blocked: bool, under: Option<Box<Dialog>> },
+}
+
+/// What a drawing is exported as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Png,
+    Svg,
+    Pdf,
+    PowerPoint,
 }
 
 /// A page of the preferences.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Appearance,
+    General,
     Shortcuts,
     Ai,
     Language,
@@ -113,7 +149,12 @@ pub enum Page {
 pub struct Preview {
     pub key: String,
     pub texture: Option<egui::TextureHandle>,
-    pub size: [u32; 2],
+    /// How large what's on it is.
+    pub size: [f64; 2],
+    pub pages: usize,
+    /// The page or slide it's on, if that isn't as large.
+    pub shape: Option<(f64, f64)>,
+    pub paper: Option<color::Rgba>,
 }
 
 /// Requests that need a native dialog, done at the end of the frame.
@@ -129,6 +170,39 @@ pub enum Ask {
     OpenLibrary,
     SaveLibrary,
 }
+
+impl Ask {
+    pub fn saves(self) -> bool {
+        !matches!(self, Ask::Open | Ask::OpenLibrary | Ask::Image)
+    }
+
+    /// What the files are called and how their names end. New ones get the first ending.
+    pub fn kind(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Ask::Open => (plain("app.drawing", "Excalidraw drawing"), &["excalidraw", "json", "excalidrawlib", "png", "svg"]),
+            Ask::SaveAs => (plain("app.drawing", "Excalidraw drawing"), &["excalidraw"]),
+            Ask::OpenLibrary => (plain("toolBar.library", "Library"), &["excalidrawlib", "json"]),
+            Ask::SaveLibrary => (plain("toolBar.library", "Library"), &["excalidrawlib"]),
+            Ask::Image => (plain("app.images", "Images"), &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"]),
+            Ask::ExportPng => ("PNG", &["png"]),
+            Ask::ExportSvg => ("SVG", &["svg"]),
+            Ask::ExportPdf => ("PDF", &["pdf"]),
+            Ask::ExportPptx => ("PowerPoint", &["pptx"]),
+        }
+    }
+}
+
+/// A file dialog of the desktop's that hasn't answered yet.
+pub(crate) struct Asking {
+    ask: Ask,
+    since: Instant,
+    answer: Receiver<Vec<PathBuf>>,
+    /// Whether another window was in front since, as the dialog is once it's there.
+    left: bool,
+}
+
+/// How long the desktop has to show a file dialog.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -158,6 +232,18 @@ pub struct Preferences {
     pub no_update_check: bool,
     /// Leave out the instructions above the canvas.
     pub hide_hints: bool,
+    /// Where the toolbar is.
+    pub toolbar: Toolbar,
+    /// Start with drawing tools staying active.
+    pub keep_tool: bool,
+    /// Whether the selection box and the lasso also take what they only touch.
+    pub select_touched: bool,
+    /// After how many seconds the laser's line is gone, unless it's as at first.
+    pub laser_time: Option<f64>,
+    /// And its colour.
+    pub laser_color: Option<String>,
+    /// Whether the panel at the side stays when there's a click outside of it.
+    pub side_pinned: bool,
     /// The shortcuts that were changed.
     pub keys: Keys,
     /// For how many seconds a slide is shown when they change by themselves. 0 is as at first.
@@ -170,7 +256,25 @@ pub struct Preferences {
     pub reopen: Vec<PathBuf>,
 }
 
+/// Where the toolbar is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Toolbar {
+    #[default]
+    Left,
+    Right,
+    /// A bar over the canvas, as in the original.
+    Top,
+}
+
 impl Preferences {
+    pub fn laser_time(&self) -> f64 {
+        self.laser_time.filter(|t| t.is_finite()).map_or(1.0, |t| t.clamp(0.5, 10.0))
+    }
+
+    pub fn laser_color(&self) -> &str {
+        self.laser_color.as_deref().filter(|c| color::parse(c).is_some()).unwrap_or("#ff0000")
+    }
+
     pub fn read(data_dir: &Path) -> Self {
         let s = std::fs::read_to_string(data_dir.join("settings.json")).ok();
         s.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
@@ -183,6 +287,8 @@ impl Preferences {
 struct Tab {
     /// Tells drawings without a file apart.
     number: usize,
+    /// What the picture was called that it came from.
+    name: Option<String>,
     /// While quitting: its changes needn't be saved.
     given_up: bool,
     ed: Editor,
@@ -212,7 +318,7 @@ pub struct App {
     pub dialog: Option<Dialog>,
     pub ask: Option<Ask>,
     pub toast: Option<(String, f64)>,
-    after_save: Option<Next>,
+    pub(crate) after_save: Option<Next>,
     style_source: Option<(Arc<Element>, Option<Arc<Element>>)>,
     title: String,
     quitting: bool,
@@ -227,6 +333,7 @@ pub struct App {
     pub agent_left: Option<Snapshot>,
     focused: bool,
     pub describe: Describe,
+    pub charts: ChartWindow,
     /// The menu bar is the window's title bar as well.
     pub own_title_bar: bool,
     /// The desktop has just been asked to move the window.
@@ -235,10 +342,39 @@ pub struct App {
     /// Not in tests, which mustn't reach out.
     pub updates: Option<Updates>,
     /// A file dialog that's open beside the window.
-    asking: Option<(Ask, Instant, Receiver<Vec<PathBuf>>)>,
+    pub(crate) asking: Option<Asking>,
+    /// The app's own file window, while it's open.
+    pub files: Option<FileWindow>,
+    /// Whether the desktop has shown that it has no file dialogs.
+    own_files: bool,
+    /// Where the buttons are that open and close the panel at the side.
+    pub side_button: egui::Rect,
+    /// The library or the slides.
+    pub last_side: crate::side::Side,
+    /// Where that panel is, or would be.
+    pub side_rect: egui::Rect,
+    pub(crate) last_folder: Option<PathBuf>,
     pub recording: Recording,
+    /// What's looked for among the shortcuts.
+    pub keys_search: String,
     pub slides: Slides,
     pub library: Library,
+    /// What's shown of the selected element's link.
+    pub link_box: Option<LinkBox>,
+    /// The types the selection can become, below it.
+    pub switcher: Option<Switcher>,
+    /// While a colour is picked from the canvas.
+    pub picking: Option<Picking>,
+    pub find: Find,
+    pub numbers: Numbers,
+    /// Names of what the command palette did last.
+    pub recent_commands: Vec<String>,
+    /// What was chosen there now.
+    pub run_next: Option<Run>,
+    /// Whether the panel with colours and fonts is there.
+    pub properties_shown: bool,
+    /// The last web page that was opened, for tests.
+    pub opened: Option<String>,
     /// What's there instead while no drawing is open.
     pub home: Home,
 }
@@ -311,6 +447,17 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
+/// Whether Windows protects the folder from apps it doesn't know. It says then that there isn't
+/// such a file, which there needn't be to make one.
+pub fn is_blocked(path: &Path, e: &std::io::Error) -> bool {
+    cfg!(windows) && e.raw_os_error() == Some(2) && path.parent().is_some_and(|p| p.is_dir())
+}
+
+/// Why a file couldn't be saved.
+fn reason(path: &Path, e: &std::io::Error) -> String {
+    if is_blocked(path, e) { plain("app.blocked", "Windows stopped the app from saving").into() } else { e.to_string() }
+}
+
 impl App {
     /// `data_dir` is where preferences and recovery files go; `None` keeps nothing.
     pub fn new(ctx: &Context, data_dir: Option<PathBuf>, open: Option<PathBuf>) -> Self {
@@ -318,13 +465,14 @@ impl App {
         let prefs = data_dir.as_deref().map(Preferences::read).unwrap_or_default();
         lang::set(&prefs.language);
         let library = Library::new(data_dir.as_ref().map(|d| d.join("library")));
+        let keep_tool = prefs.keep_tool;
         let mut app = App {
             tabs: vec![Tab { number: 1, ..Default::default() }],
             front: 0,
             ed: Editor::default(),
             tool: Tool::Select,
             previous: Tool::Select,
-            keep_tool: false,
+            keep_tool,
             file_dialogs: true,
             canvas: Canvas::default(),
             prefs,
@@ -346,14 +494,31 @@ impl App {
             agent_left: None,
             focused: false,
             describe: Describe::default(),
+            charts: ChartWindow::default(),
             own_title_bar: false,
             window_moves: false,
             icon: None,
             updates: None,
             asking: None,
+            files: None,
+            own_files: false,
+            side_button: egui::Rect::NOTHING,
+            last_side: crate::side::Side::Library,
+            side_rect: egui::Rect::NOTHING,
+            last_folder: None,
             recording: Recording::default(),
+            keys_search: String::new(),
             slides: Slides::default(),
             library,
+            link_box: None,
+            switcher: None,
+            picking: None,
+            find: Find::default(),
+            numbers: Numbers::default(),
+            recent_commands: vec![],
+            run_next: None,
+            properties_shown: false,
+            opened: None,
             home: Home::default(),
         };
         app.allow_agents(ctx, !app.prefs.refuse_agents);
@@ -428,6 +593,7 @@ impl App {
     pub fn tab_name(&self, i: usize) -> String {
         match (self.tab_path(i), self.tabs[i].number) {
             (Some(p), _) => p.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+            _ if self.tabs[i].name.is_some() => self.tabs[i].name.clone().unwrap_or_default(),
             (None, 0 | 1) => plain("labels.untitled", "Untitled").into(),
             (None, n) => format!("{} {n}", plain("labels.untitled", "Untitled")),
         }
@@ -435,6 +601,7 @@ impl App {
 
     /// Completes what's being drawn or typed.
     pub fn settle(&mut self) {
+        self.keep_link();
         self.canvas.finish(&mut self.ed);
         self.ed.commit();
     }
@@ -479,20 +646,18 @@ impl App {
         (1..).find(|n| !taken(*n)).expect("some are free")
     }
 
-    /// Starts an empty drawing in a tab of its own.
+    /// Starts an empty drawing in a tab of its own. The tool stays the same.
     pub fn new_tab(&mut self) {
         self.view = false;
         if std::mem::take(&mut self.home.open) {
             // the one that's there already
             self.canvas.reset();
-            self.tool = Tool::Select;
             return;
         }
         let recovery = self.new_recovery();
         self.tabs.push(Tab { number: self.free_number(), recovery, ..Default::default() });
         self.show_tab(self.tabs.len() - 1);
         self.canvas.reset();
-        self.tool = Tool::Select;
     }
 
     /// Has an empty drawing in front to load something in.
@@ -518,7 +683,9 @@ impl App {
     fn drop_tab(&mut self, i: usize) {
         if self.tabs.len() == 1 {
             // there's always one, though the page for starting is there instead
+            let tool = self.tool;
             self.load(Editor::default(), None);
+            self.tool = tool;
             self.home.open = true;
             self.agent_left = None;
             self.tabs[0].number = 1;
@@ -542,6 +709,7 @@ impl App {
         self.ed = ed;
         self.ed.style = style;
         self.path = path;
+        self.tabs[self.front].name = None;
         self.tool = Tool::Select;
         self.canvas.reset();
         self.home.open = false;
@@ -550,7 +718,7 @@ impl App {
     /// Opens a drawing in a tab, or shows the one it's open in.
     /// Opens what the app was started with since, once there's no dialog in the way.
     fn open_for_later_starts(&mut self, ctx: &Context) {
-        if self.dialog.is_some() || self.asking.is_some() || self.quitting || ctx.input(|i| i.pointer.any_down()) {
+        if self.dialog.is_some() || self.is_asking() || self.quitting || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
         let paths: Vec<_> = self.later_starts.iter().flat_map(|r| r.try_iter().flatten()).collect();
@@ -563,7 +731,13 @@ impl App {
         if is_library(path) {
             return self.open_library(ctx, path);
         }
-        let read = std::fs::read_to_string(path).map_err(|e| e.to_string());
+        // pictures can have a drawing in them, but it isn't saved there
+        let picture = embed::can_have(path);
+        let read = if picture {
+            std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| embed::drawing(&b).ok_or_else(|| not_a_drawing().into()))
+        } else {
+            std::fs::read_to_string(path).map_err(|e| e.to_string())
+        };
         let open = (0..self.tabs.len()).find(|i| self.tab_path(*i).is_some_and(|p| same_file(p, path)));
         if let Some(i) = open {
             self.show_tab(i);
@@ -578,9 +752,13 @@ impl App {
                 if open.is_none() {
                     self.make_room();
                 }
-                self.load(Editor::new(scene), Some(path.into()));
+                self.load(Editor::new(scene), (!picture).then(|| path.into()));
                 self.drop_recovery_file();
-                self.remember(path);
+                if picture {
+                    self.tabs[self.front].name = path.file_stem().map(|n| n.to_string_lossy().into_owned());
+                } else {
+                    self.remember(path);
+                }
             }
             Err(e) => {
                 self.prefs.recent.retain(|p| p != path);
@@ -590,41 +768,53 @@ impl App {
     }
 
     pub fn save_path(&mut self, ctx: &Context, path: &Path) -> bool {
-        match write_file(path, self.ed.scene.to_file().as_bytes()) {
-            Ok(()) => {
-                self.ed.mark_saved();
-                // another tab that had this file keeps its drawing, without the file
-                for i in (0..self.tabs.len()).filter(|i| *i != self.front) {
-                    if self.tab_path(i).is_some_and(|p| same_file(p, path)) {
-                        let number = self.free_number();
-                        let t = &mut self.tabs[i];
-                        (t.path, t.number) = (None, number);
-                        t.ed.mark_unsaved();
-                    }
-                }
-                self.path = Some(path.into());
-                self.home.open = false;
-                self.remember(path);
-                self.drop_recovery_file();
-                self.say(ctx, fill("toast.fileSavedToFilename", "Saved {filename}", &[("filename", &file_name(path))]));
-                true
-            }
-            Err(e) => {
-                self.after_save = None;
-                self.say(ctx, fill("app.cant_save", "Couldn't save {name}: {reason}", &[("name", &file_name(path)), ("reason", &e.to_string())]));
-                false
+        let saved = self.write_drawing(ctx, path);
+        if let Err(e) = &saved {
+            let values = [("name", &*file_name(path)), ("reason", &reason(path, e))];
+            self.say(ctx, fill("app.cant_save", "Couldn't save {name}: {reason}", &values));
+        }
+        saved.is_ok()
+    }
+
+    /// Saves it for the user, and goes on with what that was for.
+    fn save_to(&mut self, ctx: &Context, path: &Path) {
+        match self.write_drawing(ctx, path) {
+            Ok(()) => self.continue_after_save(ctx),
+            Err(e) => self.cant_save(Ask::SaveAs, path, &e),
+        }
+    }
+
+    /// Says why a file wasn't saved, and what can be done.
+    pub fn cant_save(&mut self, ask: Ask, path: &Path, e: &std::io::Error) {
+        let under = self.dialog.take().map(Box::new);
+        let (reason, blocked) = (reason(path, e), is_blocked(path, e));
+        self.dialog = Some(Dialog::CantSave { ask, path: path.into(), reason, blocked, under });
+    }
+
+    fn write_drawing(&mut self, ctx: &Context, path: &Path) -> std::io::Result<()> {
+        write_file(path, self.ed.scene.to_file().as_bytes())?;
+        self.ed.mark_saved();
+        // another tab that had this file keeps its drawing, without the file
+        for i in (0..self.tabs.len()).filter(|i| *i != self.front) {
+            if self.tab_path(i).is_some_and(|p| same_file(p, path)) {
+                let number = self.free_number();
+                let t = &mut self.tabs[i];
+                (t.path, t.number) = (None, number);
+                t.ed.mark_unsaved();
             }
         }
+        self.path = Some(path.into());
+        self.home.open = false;
+        self.remember(path);
+        self.drop_recovery_file();
+        self.say(ctx, fill("toast.fileSavedToFilename", "Saved {filename}", &[("filename", &file_name(path))]));
+        Ok(())
     }
 
     pub fn save(&mut self, ctx: &Context) {
         self.settle();
         match self.path.clone() {
-            Some(p) => {
-                if self.save_path(ctx, &p) {
-                    self.continue_after_save(ctx);
-                }
-            }
+            Some(p) => self.save_to(ctx, &p),
             None => self.ask = Some(Ask::SaveAs),
         }
     }
@@ -710,36 +900,27 @@ impl App {
 
     /// Runs a native file dialog and what follows from it.
     fn answer(&mut self, ctx: &Context, frame: &eframe::Frame, ask: Ask) {
-        let dialog = || rfd::FileDialog::new().set_parent(frame);
-        let drawing = |d: rfd::FileDialog| d.add_filter(plain("app.drawing", "Excalidraw drawing"), &["excalidraw", "json", "excalidrawlib"]);
-        let name = self.document_name();
-        let d = match ask {
-            Ask::Open => drawing(dialog()).add_filter(plain("app.all_files", "All files"), &["*"]),
-            Ask::SaveAs => dialog()
-                .add_filter(plain("app.drawing", "Excalidraw drawing"), &["excalidraw"])
-                .set_file_name(format!("{name}.excalidraw")),
-            Ask::OpenLibrary => dialog().add_filter(plain("toolBar.library", "Library"), &["excalidrawlib", "json"]),
-            Ask::SaveLibrary => {
-                let d = dialog().add_filter(plain("toolBar.library", "Library"), &["excalidrawlib"]);
-                d.set_file_name("library.excalidrawlib")
-            }
-            Ask::Image => {
-                dialog().add_filter(plain("app.images", "Images"), &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"])
-            }
-            Ask::ExportPng => dialog().add_filter("PNG", &["png"]).set_file_name(format!("{name}.png")),
-            Ask::ExportSvg => dialog().add_filter("SVG", &["svg"]).set_file_name(format!("{name}.svg")),
-            Ask::ExportPdf => dialog().add_filter("PDF", &["pdf"]).set_file_name(format!("{name}.pdf")),
-            Ask::ExportPptx => dialog().add_filter("PowerPoint", &["pptx"]).set_file_name(format!("{name}.pptx")),
-        };
+        if self.own_files {
+            return self.ask_here(ask);
+        }
+        let (about, endings) = ask.kind();
+        #[cfg(windows)]
+        if ask.saves()
+            && let Ok(path) = crate::savewindow::ask(frame, about, endings[0], &self.name_for(ask))
+        {
+            return self.answered(ctx, ask, path.into_iter().collect());
+        }
+        let mut d = rfd::FileDialog::new().set_parent(frame).add_filter(about, endings);
+        if ask == Ask::Open {
+            d = d.add_filter(plain("app.all_files", "All files"), &["*"]);
+        }
+        if ask.saves() {
+            d = d.set_file_name(self.name_for(ask));
+        }
         let run = move || match ask {
-            Ask::Open | Ask::OpenLibrary => d.pick_file().into_iter().collect(),
-            Ask::SaveLibrary => d.save_file().map(|p| with_ending(p, "excalidrawlib")).into_iter().collect(),
             Ask::Image => d.pick_files().unwrap_or_default(),
-            Ask::SaveAs => d.save_file().map(|p| with_ending(p, "excalidraw")).into_iter().collect(),
-            Ask::ExportPng => d.save_file().map(|p| with_ending(p, "png")).into_iter().collect(),
-            Ask::ExportSvg => d.save_file().map(|p| with_ending(p, "svg")).into_iter().collect(),
-            Ask::ExportPdf => d.save_file().map(|p| with_ending(p, "pdf")).into_iter().collect(),
-            Ask::ExportPptx => d.save_file().map(|p| with_ending(p, "pptx")).into_iter().collect(),
+            _ if ask.saves() => d.save_file().map(|p| with_ending(p, endings[0])).into_iter().collect(),
+            _ => d.pick_file().into_iter().collect(),
         };
         if cfg!(windows) {
             // the window goes on by itself behind it
@@ -747,37 +928,69 @@ impl App {
         }
         // Linux would take a window that waits for one that hangs, and could end it
         let (send, receive) = channel();
+        self.wait_for_dialog(ask, Instant::now(), receive);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = send.send(run());
             ctx.request_repaint();
         });
-        self.asking = Some((ask, Instant::now(), receive));
+    }
+
+    /// What a file that's saved is called at first.
+    fn name_for(&self, ask: Ask) -> String {
+        let name = if ask == Ask::SaveLibrary { "library".into() } else { self.document_name() };
+        format!("{name}.{}", ask.kind().1[0])
+    }
+
+    /// Has the app show its own file window.
+    pub fn ask_here(&mut self, ask: Ask) {
+        let beside = self.path.as_ref().and_then(|p| p.parent()).map(Into::into);
+        self.files = Some(FileWindow::new(ask, self.name_for(ask), self.last_folder.clone().or(beside)));
+    }
+
+    pub fn wait_for_dialog(&mut self, ask: Ask, since: Instant, answer: Receiver<Vec<PathBuf>>) {
+        #[cfg(not(windows))]
+        crate::files::failure::take();
+        self.asking = Some(Asking { ask, since, answer, left: false });
     }
 
     /// Goes on with what a file dialog was for, once it's closed.
     fn hear_dialog(&mut self, ctx: &Context) {
-        let Some((ask, since, answer)) = &self.asking else { return };
-        let paths = match answer.try_recv() {
-            Err(TryRecvError::Empty) => return,
+        let Some(a) = &self.asking else { return };
+        let (ask, waited) = (a.ask, a.since.elapsed());
+        let paths = match a.answer.try_recv() {
+            Err(TryRecvError::Empty) => {
+                // something may hang, and nothing else can be done meanwhile
+                let nothing = !a.left && self.files.is_none();
+                match PATIENCE.checked_sub(waited) {
+                    Some(rest) if nothing => ctx.request_repaint_after(rest),
+                    None if nothing => self.ask_here(ask),
+                    _ => {}
+                }
+                return;
+            }
             Err(TryRecvError::Disconnected) => vec![],
             Ok(paths) => paths,
         };
-        let mut nothing = None;
-        // nobody closes one that fast: there's nothing that shows them
-        if paths.is_empty() && since.elapsed() < Duration::from_millis(300) {
-            let reason = plain("app.missing", "Not on this computer");
-            nothing = Some(cant_open("zenity / xdg-desktop-portal", reason));
+        // a dialog that failed looks like one that was cancelled. But nobody closes one that fast,
+        // or without having gone to it
+        #[allow(unused_mut)]
+        let mut failed = waited < Duration::from_millis(300) || !a.left;
+        #[cfg(not(windows))]
+        {
+            failed |= crate::files::failure::take();
         }
-        let ask = *ask;
         self.asking = None;
-        if let Some(m) = nothing {
-            self.say(ctx, m);
+        self.own_files = paths.is_empty() && failed;
+        if !self.own_files {
+            self.files = None;
+            self.answered(ctx, ask, paths);
+        } else if self.files.is_none() {
+            self.ask_here(ask);
         }
-        self.answered(ctx, ask, paths);
     }
 
-    fn answered(&mut self, ctx: &Context, ask: Ask, paths: Vec<PathBuf>) {
+    pub(crate) fn answered(&mut self, ctx: &Context, ask: Ask, paths: Vec<PathBuf>) {
         if paths.is_empty() && ask == Ask::SaveAs {
             self.after_save = None;
         }
@@ -786,26 +999,22 @@ impl App {
                 Ask::Open => self.open_path(ctx, &p),
                 Ask::OpenLibrary => self.open_library(ctx, &p),
                 Ask::SaveLibrary => self.save_library(ctx, &p),
-                Ask::SaveAs => {
-                    if self.save_path(ctx, &p) {
-                        self.continue_after_save(ctx);
-                    }
-                }
+                Ask::SaveAs => self.save_to(ctx, &p),
                 Ask::Image => {
                     let at = self.canvas.view_center();
                     self.insert_image_file(ctx, &p, at);
                 }
                 Ask::ExportPng => {
                     let result = self.export_png();
-                    self.finish_export(ctx, &p, result);
+                    self.finish_export(ctx, ask, &p, result);
                 }
                 Ask::ExportSvg => {
                     let result = self.export_svg().map(String::into_bytes);
-                    self.finish_export(ctx, &p, result);
+                    self.finish_export(ctx, ask, &p, result);
                 }
                 Ask::ExportPdf | Ask::ExportPptx => {
                     let result = self.export_pages(ask == Ask::ExportPptx);
-                    self.finish_export(ctx, &p, result);
+                    self.finish_export(ctx, ask, &p, result);
                 }
             }
         }
@@ -813,24 +1022,27 @@ impl App {
 
     /// Whether a file dialog is open.
     pub fn is_asking(&self) -> bool {
-        self.asking.is_some()
+        self.asking.is_some() || self.files.is_some()
     }
 
     // ---------------------------------------------------------------- export
 
     pub fn export_scope(&self) -> (Scene, ExportSettings) {
         match &self.dialog {
-            Some(Dialog::Export { settings, selection: true, .. }) if !self.ed.selected.is_empty() => {
-                (self.ed.selection_scene(), *settings)
-            }
-            Some(Dialog::Export { settings, .. }) => (self.ed.scene.clone(), *settings),
+            Some(Dialog::Export { settings, selection, .. }) => (self.scope_of(*selection), *settings),
             _ => (self.ed.scene.clone(), ExportSettings::default()),
         }
     }
 
+    /// Only what's selected, or everything.
+    pub fn scope_of(&self, selection: bool) -> Scene {
+        if selection && !self.ed.selected.is_empty() { self.ed.selection_scene() } else { self.ed.scene.clone() }
+    }
+
     pub fn export_png(&self) -> Result<Vec<u8>, String> {
         let (scene, s) = self.export_scope();
-        export::png(&scene.elements, &scene.files, scene.background(), &s)
+        let png = export::png(&scene.elements, &scene.files, scene.background(), &s)?;
+        Ok(if s.drawing { embed::into_png(png, &scene.to_file()) } else { png })
     }
 
     /// A page or slide for each frame, for PowerPoint or as a PDF.
@@ -838,13 +1050,13 @@ impl App {
         let (scene, s) = self.export_scope();
         let cx = raster::Context { dark: s.dark, canvas: scene.background(), files: &scene.files, images: &self.canvas.images };
         let name = self.document_name();
-        let pages = export::pages(&scene.elements, &name, s.padding, &cx)?;
-        if powerpoint { pptx::pptx(&pages, s.background, s.pictures, &cx) } else { Ok(pdf::pdf(&pages, &name, s.background, &cx)) }
+        let pages = export::pages(&scene.elements, &name, &s, &cx)?;
+        if powerpoint { pptx::pptx(&pages, s.background, s.pictures, &cx) } else { Ok(pdf::pdf(&pages, &name, s.paper, s.background, &cx)) }
     }
 
     pub fn export_svg(&self) -> Result<String, String> {
         let (scene, s) = self.export_scope();
-        export::svg(&scene.elements, &scene.files, scene.background(), &s)
+        svg_of(&scene, &s)
     }
 
     /// What's selected, or else everything.
@@ -857,9 +1069,10 @@ impl App {
 
     pub fn copy_svg(&mut self, ctx: &Context) {
         let (scene, s) = self.copy_scope();
-        match export::svg(&scene.elements, &scene.files, scene.background(), &s) {
+        match svg_of(&scene, &s) {
             Ok(svg) => {
                 ctx.copy_text(svg);
+                self.dialog = None;
                 self.say(ctx, t("toast.copyToClipboard", "Copied to the clipboard as SVG"));
             }
             Err(e) => self.say(ctx, lang::visual(&e)),
@@ -879,12 +1092,13 @@ impl App {
         }
     }
 
-    fn finish_export(&mut self, ctx: &Context, path: &Path, result: Result<Vec<u8>, String>) {
-        match result.and_then(|b| write_file(path, &b).map_err(|e| e.to_string())) {
-            Ok(()) => {
+    fn finish_export(&mut self, ctx: &Context, ask: Ask, path: &Path, result: Result<Vec<u8>, String>) {
+        match result.map(|b| write_file(path, &b)) {
+            Ok(Ok(())) => {
                 self.dialog = None;
                 self.say(ctx, fill("toast.fileSavedToFilename", "Saved {filename}", &[("filename", &file_name(path))]));
             }
+            Ok(Err(e)) => self.cant_save(ask, path, &e),
             Err(e) => self.say(ctx, fill("app.cant_export", "Couldn't export: {reason}", &[("reason", &e)])),
         }
     }
@@ -906,7 +1120,15 @@ impl App {
         let at = self.canvas.paste_position();
         if let Ok(scene) = Scene::parse(s) {
             self.ed.paste(&scene, at);
-        } else if !s.trim().is_empty() {
+        } else if !self.offer_chart(s) {
+            self.paste_plain(s, at);
+        }
+        self.tool = Tool::Select;
+    }
+
+    /// Pastes a text as one, whatever is in it.
+    pub fn paste_plain(&mut self, s: &str, at: Pt) {
+        if !s.trim().is_empty() {
             let mut e = self.ed.new_element(Kind::Text, at);
             let (font, size, lh) = (e.font(), e.size(), e.line_height());
             let s = s.trim_end().replace('\r', "");
@@ -937,10 +1159,11 @@ impl App {
     }
 
     /// Pastes from a menu, where there's no paste event to rely on.
-    pub fn paste_from_clipboard(&mut self, ctx: &Context) {
+    pub fn paste_from_clipboard(&mut self, ctx: &Context, plain: bool) {
         let Ok(mut c) = arboard::Clipboard::new() else { return };
         if let Ok(s) = c.get_text() {
-            self.paste_text(&s);
+            if plain { self.paste_plain(&s, self.canvas.paste_position()) } else { self.paste_text(&s) }
+        } else if plain {
         } else if let Ok(i) = c.get_image() {
             let img = egui::ColorImage::from_rgba_unmultiplied([i.width, i.height], &i.bytes);
             self.paste_image(ctx, &img);
@@ -981,7 +1204,8 @@ impl App {
         for f in files {
             let p = f.path();
             let ext = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-            if ext == "excalidraw" || ext == "json" || is_library(p) {
+            let has_drawing = || embed::can_have(p) && std::fs::read(p).is_ok_and(|b| embed::drawing(&b).is_some());
+            if ext == "excalidraw" || ext == "json" || is_library(p) || has_drawing() {
                 self.open_path(ctx, p);
                 continue;
             }
@@ -1122,6 +1346,7 @@ impl App {
 
     /// Opens a web page in the browser.
     pub fn open_page(&mut self, address: &str) {
+        self.opened = Some(address.into());
         if self.file_dialogs
             && let Err(e) = open::that_detached(address)
         {
@@ -1142,6 +1367,7 @@ impl App {
         self.canvas.finish(&mut self.ed);
         self.ed.commit();
         self.recording = Recording::default();
+        self.keys_search.clear();
         self.dialog = Some(Dialog::Preferences(page));
         if let Some(c) = &mut self.connections {
             c.note = None;
@@ -1189,6 +1415,7 @@ impl App {
             Action::Zen => self.prefs.zen,
             Action::View => self.view,
             Action::Minimap => self.prefs.minimap,
+            Action::Numbers => self.numbers.open,
             _ => false,
         }
     }
@@ -1198,7 +1425,7 @@ impl App {
         self.ed.commit();
         let settings = ExportSettings { dark: self.prefs.dark, pictures: self.prefs.slide_pictures, ..Default::default() };
         let selection = !self.ed.selected.is_empty();
-        self.dialog = Some(Dialog::Export { settings, selection, preview: None });
+        self.dialog = Some(Dialog::Export { format: Format::Png, settings, selection, page: 0, preview: None });
     }
 
     pub fn copy_style(&mut self) {
@@ -1227,6 +1454,17 @@ impl App {
     }
 
     fn shortcut(&mut self, ctx: &Context, key: Key, physical: Option<Key>, m: Modifiers) {
+        let way = Way::of(key);
+        if self.canvas.flow.is_some() && way.is_none() {
+            if key == Key::Escape {
+                self.canvas.cancel(&mut self.ed);
+                return;
+            }
+            self.end_flowchart();
+        }
+        if key == Key::Escape && self.stop_picking() {
+            return;
+        }
         if let Some(a) = self.prefs.keys.find(key, physical, m) {
             return self.act(ctx, a);
         }
@@ -1238,6 +1476,34 @@ impl App {
         }
         // these are always the same
         let shift = m.shift;
+        if let Some(way) = way.filter(|_| !shift && self.canvas.flow.is_some() == self.canvas.busy()) {
+            if m.command && !m.alt {
+                return self.grow_flowchart(way);
+            }
+            if m.alt && !m.command && self.walk_flowchart(way) {
+                return;
+            }
+        }
+        if self.switcher.is_some() && matches!(key, Key::Escape | Key::Enter) && !m.command && !m.alt {
+            self.switcher = None;
+            return;
+        }
+        if matches!(key, Key::Escape | Key::Enter) && !m.command && !m.alt && !self.canvas.busy() {
+            if self.cropping().is_some() {
+                self.canvas.cropping = None;
+                return;
+            }
+            if key == Key::Enter && self.single_image().is_some() {
+                return self.start_cropping();
+            }
+        }
+        if key == Key::Tab && !m.command && !m.alt && !self.canvas.busy() && self.tool == Tool::Select {
+            // it's not for going from button to button then
+            if self.switch_shape(shift) {
+                ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            }
+            return;
+        }
         if m.command || m.alt && shift {
             return;
         }
@@ -1258,6 +1524,8 @@ impl App {
                     self.finish_points();
                 } else if self.line_editing().is_some() && !self.canvas.busy() {
                     self.canvas.line = None;
+                } else if (self.side_is_loose() || self.shown_side() == Some(Side::Find)) && !self.canvas.busy() && !egui::Popup::is_any_open(ctx) {
+                    self.open_side(None);
                 } else if matches!(self.tool, Tool::Hand | Tool::Eraser) {
                     self.canvas.cancel(&mut self.ed);
                     self.back();
@@ -1293,6 +1561,8 @@ impl App {
         if self.view && !action.works_in_view_mode() {
             return;
         }
+        self.keep_link();
+        self.stop_picking();
         let placing = matches!(self.canvas.gesture, Gesture::Points { .. });
         match action {
             // the line comes first
@@ -1328,7 +1598,27 @@ impl App {
             Action::PreviousTab => self.next_tab(true),
             Action::Export => self.open_export(),
             Action::Present => self.present(),
-            Action::Slides | Action::Library if self.prefs.zen => {}
+            Action::Slides | Action::Library | Action::Find if self.prefs.zen => {}
+            Action::Find => self.open_find(),
+            Action::InsertChart => self.open_charts(),
+            Action::Numbers => self.numbers.open = !self.numbers.open,
+            Action::Palette => self.open_commands(),
+            Action::Page(x, y) => {
+                let size = self.canvas.rect.size() / self.canvas.zoom as f32;
+                self.canvas.move_by([x as f64 * size.x as f64, y as f64 * size.y as f64]);
+            }
+            Action::Colors(stroke) => self.open_style(ctx, if stroke { "stroke" } else { "background" }),
+            Action::Fonts => self.open_style(ctx, "font"),
+            Action::PastePlain => self.paste_from_clipboard(ctx, true),
+            Action::SmallerText => self.scale_text(1.0 / 1.1),
+            Action::BiggerText => self.scale_text(1.1),
+            Action::Wrap => self.ed.toggle_wrap(),
+            Action::AutoSize => {
+                let writing = self.canvas.editing.as_ref().map(|t| t.id.clone());
+                self.ed.toggle_auto_size(writing.as_deref());
+            }
+            Action::Distribute(across) => self.ed.distribute(across),
+            Action::Pick(stroke) => self.start_picking(stroke),
             Action::Slides => self.toggle_slides(),
             Action::Library => self.toggle_library(),
             Action::Undo => self.undo(),
@@ -1337,11 +1627,18 @@ impl App {
                 self.set_tool(Tool::Select);
                 self.ed.select_all();
             }
+            Action::ClearCanvas => {
+                self.canvas.finish(&mut self.ed);
+                self.ed.commit();
+                self.dialog = Some(Dialog::ClearCanvas);
+            }
             Action::CopyStyle => self.copy_style(),
             Action::PasteStyle => self.paste_style(),
             Action::Duplicate => self.ed.duplicate([10.0, 10.0]),
             Action::Group => self.ed.group_selected(),
             Action::Ungroup => self.ed.ungroup(),
+            Action::Link => self.write_link(),
+            Action::EditLine => self.toggle_line_editing(),
             Action::Order(o) => self.ed.reorder(o),
             Action::Align(a) => self.ed.align(a),
             Action::FlipX => self.ed.flip(true),
@@ -1353,13 +1650,16 @@ impl App {
         }
     }
 
+    /// Opens colours or fonts, if they're there to choose from.
+    fn open_style(&mut self, ctx: &Context, what: &'static str) {
+        if self.properties_shown && !self.canvas.busy() {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("open style"), what));
+        }
+    }
+
     pub fn undo(&mut self) {
         if !self.canvas.cancel(&mut self.ed) {
             self.ed.undo();
-            if self.tool == Tool::Eraser {
-                self.previous = Tool::Select;
-                self.tool = Tool::Select;
-            }
         }
     }
 
@@ -1392,13 +1692,27 @@ impl App {
 
     fn keyboard(&mut self, ctx: &Context) {
         let events = ctx.input(|i| i.events.clone());
-        let typing = ctx.egui_wants_keyboard_input() || self.canvas.editing.is_some() || self.slides.busy() || self.library.busy();
+        let typing = ctx.egui_wants_keyboard_input() || self.canvas.editing.is_some() || self.slides.busy() || self.library.busy() || self.writes_link();
+        if typing && self.recording.action.is_none() {
+            // it's for links, and in a text it'd delete the rest of the line
+            let k = |e: &egui::Event| matches!(e, egui::Event::Key { key: Key::K, modifiers: m, .. } if m.command);
+            ctx.input_mut(|i| i.events.retain(|e| !k(e)));
+        }
         for e in events {
             if let egui::Event::Key { key, physical_key, pressed: true, modifiers: m, .. } = &e
                 && typing
                 && let Some(a) = self.prefs.keys.find(*key, *physical_key, *m)
                 && a.works_while_typing()
                 && self.prefs.keys.get(a).is_some_and(Combo::is_free_while_typing)
+            {
+                self.act(ctx, a);
+                continue;
+            }
+            if let egui::Event::Key { key, physical_key, pressed: true, modifiers: m, .. } = &e
+                && self.canvas.editing.is_some()
+                && self.dialog.is_none()
+                && let Some(a) = self.prefs.keys.find(*key, *physical_key, *m).filter(|a| a.changes_text())
+                && (m.command || m.alt)
             {
                 self.act(ctx, a);
                 continue;
@@ -1418,8 +1732,18 @@ impl App {
                 egui::Event::Copy => self.copy(ctx),
                 egui::Event::Cut | egui::Event::Paste(_) | egui::Event::PasteImage(_) if self.view => {}
                 egui::Event::Cut => self.cut(ctx),
-                egui::Event::Paste(s) => self.paste_text(&s),
+                egui::Event::Paste(s) => {
+                    let m = ctx.input(|i| i.modifiers);
+                    if m.shift && self.prefs.keys.find(Key::V, None, m) == Some(Action::PastePlain) {
+                        self.paste_plain(&s, self.canvas.paste_position());
+                        self.tool = Tool::Select;
+                    } else {
+                        self.paste_text(&s);
+                    }
+                }
                 egui::Event::PasteImage(i) => self.paste_image(ctx, &i),
+                // it only closes the menu or the colours then
+                egui::Event::Key { key: Key::Escape, .. } if egui::Popup::is_any_open(ctx) => {}
                 egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
                     self.shortcut(ctx, key, physical_key, modifiers)
                 }
@@ -1487,7 +1811,10 @@ impl eframe::App for App {
         }
         #[cfg(windows)]
         let _ = (ctx, moves);
-        if self.asking.is_some() {
+        if let Some(a) = &mut self.asking {
+            a.left |= input.events.contains(&egui::Event::WindowFocused(false));
+        }
+        if self.asking.is_some() && self.files.is_none() {
             input.events.retain(|e| matches!(e, egui::Event::WindowFocused(_) | egui::Event::PointerGone));
             input.dropped_files.clear();
         }
@@ -1528,12 +1855,19 @@ impl eframe::App for App {
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if self.files.take().is_some() {
+                self.asking = None;
+                self.after_save = None;
+            }
             if self.asking.is_none() {
                 self.leave(&ctx, Next::Quit);
             }
         }
-        if self.presented().is_none() && self.dialog.is_none() {
+        if self.presented().is_none() && self.dialog.is_none() && self.files.is_none() {
             self.keyboard(&ctx);
+            if !ctx.input(|i| i.modifiers.command) {
+                self.end_flowchart();
+            }
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if !dropped.is_empty() {
                 self.drop_files(&ctx, &dropped);
@@ -1548,6 +1882,7 @@ impl eframe::App for App {
             self.show_canvas(ui);
             self.show_panels(&ctx);
         }
+        self.show_files(&ctx);
         if self.home.open && !self.ed.elements().is_empty() {
             // a picture that was dropped, or a diagram
             self.home.open = false;

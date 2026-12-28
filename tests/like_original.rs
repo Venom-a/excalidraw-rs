@@ -21,6 +21,7 @@ const ON_PURPOSE: &[(&str, &str, &str)] = &[
     ("sketch line", ".els.0.box", "the same"),
     ("text small drag", ".els.0.box.1", "there a mouse that moves a little while clicking puts the text lower"),
     ("filled double click off", ".els.1.bg", "a background that's never shown"),
+    ("erase undo", ".tool", "there undoing goes back to selecting"),
     ("key 0", ".tool", "each tool has one key, a letter"),
     ("key 2", ".tool", "the same"),
     ("key 3", ".tool", "the same"),

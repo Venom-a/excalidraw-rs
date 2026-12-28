@@ -172,6 +172,16 @@ pub enum Aim {
     Exact,
 }
 
+/// What the key that wraps and unwraps did last, so that it can be taken back.
+struct Wrapped {
+    /// What was selected after it.
+    selection: Ids,
+    /// Shapes that were made for texts.
+    made: Ids,
+    /// Shapes and texts as they were together, and whether the shape was made for the text.
+    out: Vec<(Arc<Element>, Arc<Element>, bool)>,
+}
+
 pub struct Editor {
     pub scene: Scene,
     pub selected: Ids,
@@ -180,6 +190,8 @@ pub struct Editor {
     pub style: Style,
     /// The height of shapes that grew with their text: before, and since.
     grown: HashMap<String, (f64, f64)>,
+    /// What was last put in shapes, or taken out of them, by the same key.
+    wrapped: Option<Wrapped>,
     undo: Vec<State>,
     redo: Vec<State>,
     base: State,
@@ -190,6 +202,36 @@ impl Default for Editor {
     fn default() -> Self {
         Editor::new(Scene::default())
     }
+}
+
+/// The lines an element is drawn with, or those around it, where they are in the scene.
+fn edges(e: &Element) -> impl Iterator<Item = [Pt; 2]> + use<> {
+    let c = shape::center(e);
+    let mut pts = if e.has_points() { shape::centerline(e) } else { shape::visible_outline(e) };
+    // back to the start, and a single point is a line too
+    if !e.has_points() || pts.len() == 1 {
+        pts.extend(pts.first().copied());
+    }
+    let pts: Vec<Pt> = pts.into_iter().map(|p| rotate(add(p, [e.x, e.y]), c, e.angle)).collect();
+    (1..pts.len()).map(move |i| [pts[i - 1], pts[i]])
+}
+
+/// The part of a line that's in a box.
+fn clipped([a, b]: [Pt; 2], r: &Bounds) -> Option<[Pt; 2]> {
+    let d = sub(b, a);
+    let (mut from, mut to) = (0.0f64, 1.0f64);
+    for (p, q) in [(-d[0], a[0] - r.x1), (d[0], r.x2 - a[0]), (-d[1], a[1] - r.y1), (d[1], r.y2 - a[1])] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else if p < 0.0 {
+            from = from.max(q / p);
+        } else {
+            to = to.min(q / p);
+        }
+    }
+    (from <= to).then(|| [lerp(a, b, from), lerp(a, b, to)])
 }
 
 /// How much of a shape's width or height its text can have.
@@ -216,6 +258,7 @@ impl Editor {
             open_group: None,
             style: Style::default(),
             grown: HashMap::new(),
+            wrapped: None,
             undo: vec![],
             redo: vec![],
         };
@@ -481,63 +524,86 @@ impl Editor {
             .collect();
     }
 
-    /// Elements that lie entirely within a box, with their groups.
-    pub fn inside(&self, b: Bounds) -> Ids {
-        let mut out = Ids::new();
-        for e in &self.scene.elements {
-            if !e.locked
-                && e.container_id.is_none()
-                && !out.contains(&e.id)
-                && b.contains_bounds(&shape::scene_bounds(e))
-            {
-                out.extend(self.group_of(&e.id));
+    /// The elements a box is drawn around. With `touched`, also those it only touches, with
+    /// their groups. Without, all of a group have to be inside. `deep` leaves groups aside.
+    pub fn boxed(&self, b: Bounds, touched: bool, deep: bool) -> Ids {
+        let holds = |e: &Element| {
+            if b.contains_bounds(&shape::scene_bounds(e)) {
+                return true;
             }
+            // the edges are where the middle of the stroke is
+            let b = b.expand(if e.kind == Kind::Image { 0.0 } else { e.stroke_width / 2.0 });
+            let label = e.bound_text_id().filter(|_| e.kind == Kind::Arrow).and_then(|t| self.get(t));
+            touched && self.edges(e).chain(label.into_iter().flat_map(|l| self.edges(l))).any(|s| clipped(s, &b).is_some())
+        };
+        if deep {
+            let free = |e: &&Arc<Element>| !e.locked && e.container_id.is_none() && holds(e);
+            return self.scene.elements.iter().filter(free).map(|e| e.id.clone()).collect();
         }
-        out
+        self.whole_groups(|e| holds(e), touched)
     }
 
-    /// Elements that a closed line goes around without crossing them. Of a group, all
-    /// have to be.
-    pub fn enclosed(&self, line: &[Pt], tolerance: f64) -> Ids {
+    /// Opens the innermost group that all of the selected are in, so that they're more than a
+    /// part of it.
+    pub fn open_innermost(&mut self) {
+        let mut groups = self.selection().into_iter().map(|e| e.group_ids.first().cloned());
+        let first = groups.next().flatten();
+        self.open_group = first.filter(|f| groups.all(|g| g.as_ref() == Some(f)));
+    }
+
+    /// The elements a closed line is drawn around. With `touched`, also those it crosses or
+    /// has only a part of, with their groups. Without, all of a group have to be inside.
+    pub fn lassoed(&self, line: &[Pt], tolerance: f64, touched: bool) -> Ids {
         if line.len() < 3 {
             return Ids::new();
         }
         let poly = rough::simplify(line, tolerance);
         let around = Bounds::from_points(poly.iter().copied());
         let holds = |e: &Element| {
-            if !around.contains_bounds(&shape::scene_bounds(e)) {
+            let b = shape::scene_bounds(e);
+            if !(if touched { around.intersects(&b) } else { around.contains_bounds(&b) }) {
                 return false;
             }
-            let c = shape::center(e);
-            let closed = !e.has_points();
-            let mut pts = if closed { shape::visible_outline(e) } else { shape::centerline(e) };
-            if closed {
-                pts.extend(pts.first().copied());
-            }
-            let pts: Vec<Pt> = pts.into_iter().map(|p| rotate(add(p, [e.x, e.y]), c, e.angle)).collect();
-            let crossed = || {
-                pts.windows(2).any(|w| {
-                    (0..poly.len())
-                        .any(|i| segment_intersection(w[0], w[1], poly[i], poly[(i + 1) % poly.len()]).is_some())
-                })
+            let within = |p: Pt| winding(p, &poly) != 0;
+            let crossed = |s: &[Pt; 2]| {
+                (0..poly.len()).any(|i| segment_intersection(s[0], s[1], poly[i], poly[(i + 1) % poly.len()]).is_some())
             };
-            pts.iter().all(|p| winding(*p, &poly) != 0) && !crossed()
+            if touched {
+                self.edges(e).any(|s| within(s[0]) || within(s[1]) || crossed(&s))
+            } else {
+                edges(e).all(|s| within(s[0]) && within(s[1]) && !crossed(&s))
+            }
         };
-        let mut out: Ids = self.scene.elements.iter().filter(|e| !e.locked && holds(e)).map(|e| e.id.clone()).collect();
-        let whole: Ids = out
-            .iter()
-            .filter(|id| {
-                let e = self.get(id).expect("found above");
-                e.container_id.is_none()
-                    && e.bound_text_id().is_none_or(|t| self.get(t).is_none() || out.contains(t))
-                    && self.group_of(id).is_subset(&out)
-            })
-            .cloned()
-            .collect();
-        out = whole.clone();
+        let label = |e: &Element| e.bound_text_id().and_then(|t| self.get(t)).cloned();
+        let mut out = self.whole_groups(
+            |e| if touched { holds(e) || label(e).is_some_and(|l| holds(&l)) } else { holds(e) && label(e).is_none_or(|l| holds(&l)) },
+            touched,
+        );
         // a frame stands for what's in it
-        out.retain(|id| !self.get(id).and_then(|e| e.frame_id.clone()).is_some_and(|f| whole.contains(&f)));
+        let all = out.clone();
+        out.retain(|id| !self.get(id).and_then(|e| e.frame_id.clone()).is_some_and(|f| all.contains(&f)));
         out
+    }
+
+    /// Those that can be selected and are wanted: groups if any of theirs is, or if all are.
+    fn whole_groups(&self, wanted: impl Fn(&Element) -> bool, any: bool) -> Ids {
+        let free = |e: &Element| !e.locked && e.container_id.is_none();
+        let found: Ids = self.scene.elements.iter().filter(|e| free(e) && wanted(e)).map(|e| e.id.clone()).collect();
+        let mut out = Ids::new();
+        for id in &found {
+            let group = self.group_of(id);
+            // what's locked doesn't count
+            if any || group.iter().all(|g| found.contains(g) || self.get(g).is_some_and(|e| e.locked)) {
+                out.extend(group);
+            }
+        }
+        out
+    }
+
+    /// What's seen of the lines an element is drawn with: a frame cuts off what's outside of it.
+    fn edges<'a>(&'a self, e: &Element) -> impl Iterator<Item = [Pt; 2]> + 'a {
+        let frame = e.frame_id.as_ref().and_then(|f| self.get(f)).map(|f| shape::unrotated_bounds(f));
+        edges(e).filter_map(move |s| frame.map_or(Some(s), |f| clipped(s, &f)))
     }
 
     /// Fills the area around `p` with paint, or changes the paint that's there.
@@ -594,6 +660,29 @@ impl Editor {
     pub fn hit_all(&self, p: Pt, tolerance: f64) -> Vec<String> {
         let at = |e: &&Arc<Element>| !e.locked && self.visible_in_frame(e, p) && hits(e, p, tolerance);
         self.scene.elements.iter().rev().filter(at).map(|e| e.id.clone()).collect()
+    }
+
+    /// All elements the eraser touches on its way from `a` to `b`, labels included. `px` is
+    /// the size of a pixel on the screen: thin lines are easier to touch from far away.
+    pub fn touched(&self, a: Pt, b: Pt, px: f64) -> Vec<String> {
+        let way = Bounds::from_points([a, b]);
+        let touches = |e: &Element| {
+            let width = e.stroke_width;
+            let reach = match e.kind {
+                Kind::Line | Kind::Arrow => width.max(width * 2.0 * px),
+                Kind::Freedraw => width * 1.5 + (5.0 * px).max(2.25),
+                Kind::Frame => 0.0,
+                _ => width / 2.0,
+            };
+            if !shape::scene_bounds(e).expand(reach).intersects(&way) {
+                return false;
+            }
+            // a shape with a label is touched inside too, like one with a colour
+            let labelled = !e.has_points() && e.bound_text_id().is_some();
+            let on = |p: Pt| self.visible_in_frame(e, p) && (hits(e, p, 0.0) || labelled && encloses(e, p));
+            on(a) || on(b) || self.edges(e).any(|s| segments_apart(s, [a, b]) <= reach)
+        };
+        self.scene.elements.iter().filter(|e| !e.locked && touches(e)).map(|e| e.id.clone()).collect()
     }
 
     pub fn visible_in_frame(&self, e: &Element, p: Pt) -> bool {
@@ -1082,14 +1171,25 @@ impl Editor {
                 (true, true) => ([1.0, 0.5001], "inside"),
                 (true, false) => ([0.5001, 1.0], "inside"),
             };
-            let b = Some(Binding { element_id: id.into(), fixed_point: Some(point), mode: mode.into() });
-            self.edit(arrow, |e| *if start { &mut e.start_binding } else { &mut e.end_binding } = b);
-            let known = |e: &Element| e.bound_elements.iter().flatten().any(|r| r.id == arrow);
-            if self.get(id).is_some_and(|e| !known(e)) {
-                self.edit(id, |e| e.add_bound(arrow, "arrow"));
-            }
+            self.tie(arrow, start, id, point, mode);
         }
         self.update_arrow(arrow);
+    }
+
+    /// Attaches an arrow to two shapes at points given as parts of their sizes.
+    pub fn connect_at(&mut self, arrow: &str, from: (&str, Pt), to: (&str, Pt)) {
+        self.tie(arrow, true, from.0, from.1, "orbit");
+        self.tie(arrow, false, to.0, to.1, "orbit");
+        self.update_arrow(arrow);
+    }
+
+    fn tie(&mut self, arrow: &str, start: bool, id: &str, point: Pt, mode: &str) {
+        let b = Some(Binding { element_id: id.into(), fixed_point: Some(point), mode: mode.into() });
+        self.edit(arrow, |e| *if start { &mut e.start_binding } else { &mut e.end_binding } = b);
+        let known = |e: &Element| e.bound_elements.iter().flatten().any(|r| r.id == arrow);
+        if self.get(id).is_some_and(|e| !known(e)) {
+            self.edit(id, |e| e.add_bound(arrow, "arrow"));
+        }
     }
 
     /// The point an attached end is aimed at.
@@ -1164,7 +1264,7 @@ impl Editor {
             return;
         }
         // dragging either end of a closed line keeps it closed
-        let closed = e.kind == Kind::Line && n > 3 && pts[0] == pts[n - 1];
+        let closed = is_closed(&e);
         pts[i] = p;
         if closed && (i == 0 || i == n - 1) {
             (pts[0], pts[n - 1]) = (p, p);
@@ -1179,6 +1279,52 @@ impl Editor {
             self.update_arrow(id);
         }
         self.layout_label(id);
+    }
+
+    /// Whether all that's selected are lines with an area to close.
+    pub fn can_close_lines(&self) -> bool {
+        let all = self.selection();
+        !all.is_empty() && all.iter().all(|e| e.kind == Kind::Line && e.points.len() > 2 && !e.locked)
+    }
+
+    pub fn lines_closed(&self) -> bool {
+        self.selection().iter().all(|e| is_closed(e))
+    }
+
+    /// Closes the selected lines, or takes them apart if they all are.
+    pub fn toggle_closed(&mut self) {
+        if !self.can_close_lines() {
+            return;
+        }
+        let close = !self.lines_closed();
+        for id in self.selected.clone() {
+            self.edit(&id, |e| {
+                if !close {
+                    e.background_color = "transparent".into();
+                } else if !is_closed(e) {
+                    let mut pts = global_points(e);
+                    let (n, first) = (pts.len(), pts[0]);
+                    if n < 4 || dist(first, pts[n - 1]) > 20.0 {
+                        pts.push(first);
+                    } else {
+                        pts[n - 1] = first;
+                    }
+                    set_global_points(e, &pts);
+                }
+                e.extra.insert("polygon".into(), json!(close));
+            });
+        }
+        self.refresh(&self.selected.iter().cloned().collect());
+    }
+
+    /// Gives an arrow's end a head, or takes it away.
+    pub fn toggle_head(&mut self, id: &str, start: bool) {
+        let usual = if start { &self.style.start_head } else { &self.style.end_head };
+        let usual = usual.clone().unwrap_or_else(|| "arrow".into());
+        self.edit(id, |e| {
+            let head = if start { &mut e.start_arrowhead } else { &mut e.end_arrowhead };
+            *head = if head.is_some() { None } else { Some(usual) };
+        });
     }
 
     pub fn insert_point(&mut self, id: &str, at: usize, p: Pt) {
@@ -1550,7 +1696,7 @@ impl Editor {
     }
 
     /// The selection as units that align and distribute as a whole.
-    fn units(&self) -> Vec<(Ids, Bounds)> {
+    pub fn units(&self) -> Vec<(Ids, Bounds)> {
         let mut seen = Ids::new();
         let mut out = vec![];
         for id in &self.selected {
@@ -1715,7 +1861,7 @@ impl Editor {
     }
 
     /// Puts a new element right below the frame it's in, on top of what else is in there.
-    fn tuck(&mut self, id: &str) {
+    pub(crate) fn tuck(&mut self, id: &str) {
         let Some(e) = self.get(id).cloned() else { return };
         let Some(f) = e.frame_id.as_ref().and_then(|f| self.index(f)) else { return };
         let label = e.bound_text_id().and_then(|t| self.get(t)).cloned();
@@ -1899,6 +2045,140 @@ impl Editor {
             return vec![];
         }
         self.selection().iter().filter(|e| e.is_text() && e.container_id.is_none()).map(|e| e.id.clone()).collect()
+    }
+
+    /// Puts the selection in what fits it, or takes it out again: a text in a shape, texts in new
+    /// shapes, anything else in a frame. Twice in a row gives what was there before.
+    pub fn toggle_wrap(&mut self) {
+        let last = self.wrapped.take().filter(|w| w.selection == self.selected);
+        let made = match last {
+            Some(w) if !w.out.is_empty() => {
+                if self.wrap_again(&w) {
+                    return;
+                }
+                Ids::new()
+            }
+            Some(w) => w.made,
+            None => Ids::new(),
+        };
+        if self.text_and_shape().is_some() {
+            return self.bind_text();
+        }
+        let all = self.selection();
+        let texts = self.free_texts().len();
+        let labelled = self.labelled();
+        if texts > 0 && texts + labelled.len() == all.len() {
+            self.wrap_texts();
+            let made = self.selected.clone();
+            self.selected.extend(labelled.into_iter().map(|l| l.0));
+            self.wrapped = Some(Wrapped { selection: self.selected.clone(), made, out: vec![] });
+        } else if !all.is_empty() && labelled.len() == all.len() {
+            let out = |(c, t): &(String, String)| {
+                let get = |id: &String| self.get(id).expect("both are there").clone();
+                (get(c), get(t), made.contains(c))
+            };
+            let out: Vec<_> = labelled.iter().map(out).collect();
+            self.unbind_texts();
+            for (shape, text) in labelled.iter().filter(|l| made.contains(&l.0)) {
+                // it's only there for the text
+                self.move_arrows(shape, text);
+                self.scene.elements.retain(|e| e.id != *shape);
+                self.selected.remove(shape);
+                self.refresh(&HashSet::from([text.clone()]));
+            }
+            self.wrapped = Some(Wrapped { selection: self.selected.clone(), made: Ids::new(), out });
+        } else if let Some(f) = self.frame_to_unwrap() {
+            let inside = self.children(&f);
+            self.delete(&Ids::from([f]));
+            self.selected = inside;
+        } else if all.iter().all(|e| e.kind != Kind::Frame) {
+            self.wrap_in_frame();
+        }
+    }
+
+    /// Puts texts back that were just taken out of their shapes.
+    fn wrap_again(&mut self, w: &Wrapped) -> bool {
+        let fits = |(c, t, made): &(Arc<Element>, Arc<Element>, bool)| {
+            self.get(&c.id).is_none() == *made
+                && self.get(&c.id).is_none_or(|c| c.bound_text_id().is_none())
+                && self.get(&t.id).is_some_and(|t| t.container_id.is_none())
+        };
+        if !w.out.iter().all(fits) {
+            return false;
+        }
+        let mut made = Ids::new();
+        for (c, t, new) in &w.out {
+            if *new {
+                let mut c = (**c).clone();
+                c.bound_elements = None;
+                let at = self.index(&t.id).unwrap_or(0);
+                made.insert(c.id.clone());
+                self.scene.elements.insert(at, Arc::new(c));
+                self.move_arrows(&t.id, &t.container_id.clone().unwrap_or_default());
+            }
+            self.put_in(&t.id, &c.id);
+            // as it was in there
+            self.edit(&t.id, |e| {
+                (e.text_align, e.vertical_align) = (t.text_align.clone(), t.vertical_align.clone());
+                for key in ["labelPosition", "baseFontSize"] {
+                    if let Some(v) = t.extra.get(key) {
+                        e.extra.insert(key.into(), v.clone());
+                    }
+                }
+            });
+            self.remeasure(&t.id);
+            self.refresh(&HashSet::from([c.id.clone()]));
+            self.selected.remove(&t.id);
+            self.selected.insert(c.id.clone());
+        }
+        self.wrapped = Some(Wrapped { selection: self.selected.clone(), made, out: vec![] });
+        true
+    }
+
+    /// The one frame that's selected, with or without what's in it; or the one all of whose
+    /// contents are.
+    fn frame_to_unwrap(&self) -> Option<String> {
+        let all = self.selection();
+        let frames: Vec<_> = all.iter().filter(|e| e.kind == Kind::Frame).collect();
+        match frames[..] {
+            [] => self.frame_to_remove(),
+            [f] => all.iter().all(|e| e.id == f.id || e.frame_id.as_ref() == Some(&f.id)).then(|| f.id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Selected texts, or the one that's given: as wide as what's in them, or else of a width
+    /// that stays.
+    pub fn toggle_auto_size(&mut self, one: Option<&str>) {
+        let free = |id: &String| self.get(id).is_some_and(|e| e.is_text() && e.container_id.is_none());
+        let ids: Vec<String> = match one {
+            Some(id) => vec![id.to_string()],
+            None => self.selected.iter().cloned().collect(),
+        };
+        let ids: Vec<String> = ids.into_iter().filter(free).collect();
+        let on = ids.iter().filter_map(|id| self.get(id)).any(|e| e.auto_resize == Some(false));
+        for id in &ids {
+            let Some(old) = self.get(id).cloned() else { continue };
+            self.edit(id, |e| {
+                e.auto_resize = Some(on);
+                if !on {
+                    e.width += 1.0;
+                }
+            });
+            self.remeasure(id);
+            if on {
+                // the side it's aligned to stays
+                let part = match old.text_align.as_deref() {
+                    Some("center") => 0.5,
+                    Some("right") => 1.0,
+                    _ => 0.0,
+                };
+                let at = |e: &Element| rotate([e.x + e.width * part, e.y], shape::center(e), e.angle);
+                let d = self.get(id).map_or([0.0, 0.0], |e| sub(at(&old), at(e)));
+                self.edit(id, |e| [e.x, e.y] = add([e.x, e.y], d));
+            }
+        }
+        self.refresh(&ids.into_iter().collect());
     }
 
     /// Arrows at one element go to another.
@@ -2095,7 +2375,15 @@ pub fn global_points(e: &Element) -> Vec<Pt> {
     e.points.iter().map(|p| rotate(add(*p, [e.x, e.y]), c, e.angle)).collect()
 }
 
+/// Whether a line's first and last point are one. They can be in the same place without that.
+pub fn is_closed(e: &Element) -> bool {
+    let n = e.points.len();
+    e.kind == Kind::Line && n > 3 && e.points[0] == e.points[n - 1] && e.extra.get("polygon") != Some(&json!(false))
+}
+
 pub fn set_global_points(e: &mut Element, pts: &[Pt]) {
+    // taken apart, but the ends weren't moved yet
+    let apart = e.points.len() > 3 && e.points[0] == e.points[e.points.len() - 1] && !is_closed(e);
     let o = pts[0];
     [e.x, e.y] = o;
     e.points = pts.iter().map(|p| sub(*p, o)).collect();
@@ -2104,7 +2392,7 @@ pub fn set_global_points(e: &mut Element, pts: &[Pt]) {
     (e.width, e.height) = (b.width(), b.height());
     if e.kind == Kind::Line {
         let closed = e.points.len() > 3 && e.points[0] == e.points[e.points.len() - 1];
-        e.extra.insert("polygon".into(), json!(closed));
+        e.extra.insert("polygon".into(), json!(closed && !apart));
     }
     // positions of an elbow arrow's segments fixed by hand no longer apply
     e.extra.remove("fixedSegments");

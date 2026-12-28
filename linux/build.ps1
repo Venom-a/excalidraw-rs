@@ -1,4 +1,4 @@
-# Builds the AppImage, target\dist\excalidraw-rs-x86_64.AppImage. Needs Docker.
+# Builds the AppImage, target\dist\excalidraw-rs-x86_64.AppImage, and the .zsync file that goes with it. Needs Docker.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 docker build -q -t excalidraw-rs-linux $PSScriptRoot

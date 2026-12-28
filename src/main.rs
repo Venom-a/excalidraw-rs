@@ -23,6 +23,8 @@ fn main() -> eframe::Result {
     }
     #[cfg(not(windows))]
     excalidraw_rs::appimage::fill_in_libraries();
+    #[cfg(not(windows))]
+    excalidraw_rs::files::failure::listen();
     let open = (!drawings.is_empty()).then(|| drawings.remove(0));
     let icon = excalidraw_rs::icons::app_icon(64);
     let icon = egui::IconData { width: 64, height: 64, rgba: icon.take_demultiplied() };

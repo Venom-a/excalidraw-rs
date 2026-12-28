@@ -11,6 +11,7 @@ use crate::lang::{fill, t, visual};
 use crate::model::*;
 use crate::raster;
 use crate::shape;
+use crate::side::Side;
 use crate::ui::{Naming, accent, first_button, icon_button, island, paragraph, with_keys};
 use egui::{Align2, Color32, Context, CornerRadius, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use std::cmp::Ordering;
@@ -18,8 +19,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// How wide the panel is.
-pub const PANEL: f32 = 208.0;
 /// For how long the bar and the mouse pointer stay once the mouse rests.
 const AWAKE: f64 = 2.5;
 /// For how many seconds each slide can be shown by itself, and is at first.
@@ -46,6 +45,10 @@ impl Slides {
     /// Whether a name is being typed or a slide dragged. Esc takes the focus away before the app hears of it.
     pub fn busy(&self) -> bool {
         self.open && (self.rename.is_some() || self.held.is_some())
+    }
+
+    pub fn stop_naming(&mut self) {
+        self.rename = None;
     }
 }
 
@@ -148,17 +151,8 @@ impl App {
         self.slides.show.as_ref().map(|s| s.slide.as_str())
     }
 
-    /// Whether the panel is on the screen.
-    pub fn shows_slides(&self) -> bool {
-        self.slides.open && !self.prefs.zen && !self.view
-    }
-
-    /// Opens or closes the panel. It's where the library is, so it's one or the other.
     pub fn toggle_slides(&mut self) {
-        self.slides.open = !self.slides.open;
-        if self.slides.open {
-            self.library.close();
-        }
+        self.open_side((!self.slides.open).then_some(Side::Slides));
     }
 
     /// Starts the presentation, at the slide that's selected or has what's selected in it.
@@ -171,8 +165,8 @@ impl App {
         let slides = self.slides();
         let Some(first) = slides.first() else {
             // the panel says how to make them
-            (self.slides.open, self.prefs.zen, self.view) = (true, false, false);
-            self.library.close();
+            (self.prefs.zen, self.view) = (false, false);
+            self.open_side(Some(Side::Slides));
             return;
         };
         let selected = self.ed.selection();
@@ -261,6 +255,9 @@ impl App {
 
     /// Shows the next slide once this one had its time.
     fn turn_by_itself(&mut self, ctx: &Context) {
+        if self.slides.show.as_ref().is_some_and(|s| s.auto) && self.slides().len() < 2 {
+            self.set_auto(false);
+        }
         let seconds = self.slide_seconds() as f64;
         let (now, down) = ctx.input(|i| (i.time, i.pointer.any_down()));
         let Some(s) = self.slides.show.as_mut().filter(|s| s.auto) else { return };
@@ -348,10 +345,11 @@ impl App {
                 let auto = self.slides.show.as_ref().is_some_and(|s| s.auto);
                 let icon = if auto { icons::PAUSE } else { icons::PLAY };
                 let name = t("app.auto_slides", "Change slides by themselves");
-                if icon_button(ui, icon, name, auto, true, 32.0, "").clicked() {
+                // one alone has nothing to change to
+                if icon_button(ui, icon, name, auto, count > 1, 32.0, "").clicked() {
                     self.set_auto(!auto);
                 }
-                self.time_menu(ui);
+                self.time_menu(ui, count > 1);
                 ui.add_space(6.0);
                 let end = with_keys(t("app.present_end", "End presentation"), "Esc");
                 if icon_button(ui, icons::CLOSE, &end, false, true, 32.0, "").clicked() {
@@ -362,12 +360,12 @@ impl App {
     }
 
     /// For how long a slide is shown, and what follows the last one.
-    fn time_menu(&mut self, ui: &mut Ui) {
+    fn time_menu(&mut self, ui: &mut Ui, enabled: bool) {
         let name = |n: u32| fill("app.seconds", "{number} s", &[("number", &n.to_string())]);
         let now = self.slide_seconds();
         let title = t("app.slide_time", "Time for each slide");
-        let b = ui.add(egui::Button::new(RichText::new(name(now)).size(13.0)).min_size(vec2(44.0, 32.0)));
-        let b = b.on_hover_text(title);
+        let b = ui.add_enabled(enabled, egui::Button::new(RichText::new(name(now)).size(13.0)).min_size(vec2(44.0, 32.0)));
+        let b = b.on_hover_text(title).on_disabled_hover_text(title);
         egui::Popup::menu(&b).align(egui::RectAlign::TOP).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             ui.set_width(196.0);
             ui.label(RichText::new(title).weak());
@@ -392,28 +390,11 @@ impl App {
     // ----------------------------------------------------------------- panel
 
     /// All slides, to put them in order, name them and go to them.
-    pub fn slides_panel(&mut self, ui: &mut Ui, r: Rect) {
+    pub fn slides_panel(&mut self, ui: &mut Ui) {
         let slides = self.slides();
         self.slides.pictures.retain(|id, _| slides.iter().any(|f| f.id == *id));
         self.slides.cards.retain(|id, _| slides.iter().any(|f| f.id == *id));
         self.slides.rename.take_if(|n| !slides.iter().any(|f| f.id == n.id));
-        ui.set_width(r.width());
-        ui.set_height(r.height());
-        // or clicks would go to the canvas
-        ui.interact(r, ui.scope_id().with("panel"), Sense::click_and_drag());
-        ui.painter().rect_filled(r, 0.0, ui.visuals().panel_fill);
-        ui.painter().vline(r.left(), r.y_range(), ui.visuals().window_stroke);
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(12.0, 10.0))));
-        let ui = &mut inner;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(t("app.slides", "Slides")).size(15.0).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, icons::CLOSE, t("buttons.close", "Close"), false, true, 24.0, "").clicked() {
-                    (self.slides.open, self.slides.rename) = (false, None);
-                }
-            });
-        });
-        ui.add_space(6.0);
         if slides.is_empty() {
             paragraph(ui, "app.no_slides", "Draw a frame around each part you want to show. Each frame becomes a slide.");
             ui.add_space(6.0);
@@ -442,7 +423,7 @@ impl App {
         let ctx = ui.ctx().clone();
         // the scroll bar is over what's at the right
         let width = ui.available_width() - 6.0;
-        let picture = |f: &Element| (width as f64 * f.height / f.width.max(1.0)).clamp(40.0, 120.0) as f32;
+        let picture = |f: &Element| (width as f64 * f.height / f.width.max(1.0)).clamp(40.0, 150.0) as f32;
         let sizes: Vec<Vec2> = slides.iter().map(|f| vec2(width, picture(f) + NAME)).collect();
         // from the top of the list, for slides in this order
         let tops = |order: &[usize]| {

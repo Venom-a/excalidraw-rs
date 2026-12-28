@@ -500,3 +500,77 @@ fn unused_files_are_pruned_after_history_drops_them() {
     ed.commit();
     assert!(!ed.scene.files.contains_key(&fid));
 }
+
+/// The box and the lasso, in both ways to select.
+#[test]
+fn what_a_box_and_a_lasso_select() {
+    let mut ed = Editor::default();
+    let shape = |ed: &mut Editor, kind: Kind, x: f64, group: Option<&str>| {
+        let id = ed.add(Element { x, width: 100.0, height: 100.0, ..Element::new(kind) });
+        ed.edit(&id, |e| e.group_ids = group.map(Into::into).into_iter().collect());
+        id
+    };
+    let ids = |all: &[&String]| all.iter().map(|s| s.to_string()).collect::<Ids>();
+    let a = shape(&mut ed, Kind::Rectangle, 0.0, None);
+    let round = shape(&mut ed, Kind::Ellipse, 200.0, None);
+    let (g1, g2) = (shape(&mut ed, Kind::Rectangle, 400.0, Some("g")), shape(&mut ed, Kind::Rectangle, 600.0, Some("g")));
+    let b = |x1: f64, y1: f64, x2: f64, y2: f64| Bounds { x1, y1, x2, y2 };
+    let around = |b: Bounds| b.corners().to_vec();
+    // around one, and over a part of the next
+    let r = b(-10.0, -10.0, 250.0, 110.0);
+    assert_eq!(ed.boxed(r, false, false), ids(&[&a]));
+    assert_eq!(ed.boxed(r, true, false), ids(&[&a, &round]));
+    assert_eq!(ed.lassoed(&around(r), 1.0, false), ids(&[&a]));
+    assert_eq!(ed.lassoed(&around(r), 1.0, true), ids(&[&a, &round]));
+    // in the corner of an ellipse there's nothing of it, and inside of a shape no line
+    for r in [b(195.0, -5.0, 210.0, 10.0), b(20.0, 20.0, 80.0, 80.0)] {
+        assert!(ed.boxed(r, true, false).is_empty() && ed.lassoed(&around(r), 1.0, true).is_empty());
+    }
+    // a group goes together
+    let r = b(390.0, -10.0, 510.0, 110.0);
+    assert!(ed.boxed(r, false, false).is_empty() && ed.lassoed(&around(r), 1.0, false).is_empty());
+    assert_eq!(ed.boxed(r, true, false), ids(&[&g1, &g2]));
+    assert_eq!(ed.lassoed(&around(r), 1.0, true), ids(&[&g1, &g2]));
+    assert_eq!(ed.boxed(b(390.0, -10.0, 710.0, 110.0), false, false), ids(&[&g1, &g2]));
+    // locked ones never
+    ed.edit(&a, |e| e.locked = true);
+    assert!(ed.boxed(b(-10.0, -10.0, 110.0, 110.0), true, false).is_empty());
+    // what a frame cuts off can't be touched
+    let frame = shape(&mut ed, Kind::Frame, 1000.0, None);
+    let half = shape(&mut ed, Kind::Rectangle, 1050.0, None);
+    ed.edit(&half, |e| e.frame_id = Some(frame.clone()));
+    assert!(ed.boxed(b(1120.0, -10.0, 1160.0, 110.0), true, false).is_empty());
+    assert_eq!(ed.boxed(b(1040.0, 20.0, 1060.0, 40.0), true, false), ids(&[&half]));
+}
+
+/// Wherever the eraser crosses a line, from however far away and in steps of any length.
+#[test]
+fn what_the_eraser_crosses_is_touched() {
+    for kind in [Kind::Rectangle, Kind::Diamond, Kind::Ellipse, Kind::Line, Kind::Arrow, Kind::Freedraw] {
+        for angle in [0.0, 0.7] {
+            let mut ed = Editor::default();
+            let mut e = Element::new(kind.clone());
+            (e.width, e.height, e.stroke_width, e.angle) = (300.0, 200.0, 1.0, angle);
+            if e.has_points() {
+                e.points = vec![[0.0, 0.0], [300.0, 200.0]];
+            }
+            ed.add(e);
+            for step in [2.0, 7.3, 61.0, 900.0] {
+                for px in [0.3, 1.0, 10.0] {
+                    for i in 0..60 {
+                        let x = 110.0 + 1.31 * i as f64;
+                        let mut y = -300.0;
+                        let mut touched = false;
+                        while y < 500.0 {
+                            touched |= !ed.touched([x, y], [x + 0.1, y + step], px).is_empty();
+                            y += step;
+                        }
+                        assert!(touched, "{kind:?} turned by {angle}, steps of {step}, at {x}");
+                    }
+                }
+            }
+            // but not from beside it
+            assert!(ed.touched([-60.0, -300.0], [-60.0, 500.0], 1.0).is_empty(), "{kind:?}");
+        }
+    }
+}

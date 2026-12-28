@@ -52,7 +52,7 @@ fn renders_png_and_svg_alike() {
     for dark in [false, true] {
         let set = Settings { scale: 1.5, dark, ..Default::default() };
         let png = export::png(&s.elements, &s.files, s.background(), &set).unwrap();
-        let svg = export::svg(&s.elements, &s.files, s.background(), &set).unwrap();
+        let svg = export::svg(&s.elements, &s.files, s.background(), &set, None).unwrap();
         std::fs::write(format!("{dir}/gallery-{dark}.png"), &png).unwrap();
         std::fs::write(format!("{dir}/gallery-{dark}.svg"), &svg).unwrap();
 
@@ -182,11 +182,18 @@ fn frames_become_pages() {
     let images = Default::default();
     for dark in [false, true] {
         let cx = excalidraw_rs::raster::Context { dark, canvas: s.background(), files: &s.files, images: &images };
-        let pages = export::pages(&s.elements, "deck", 10.0, &cx).unwrap();
+        let one = export::pages(&s.elements, "deck", &Settings { each_frame: false, ..Default::default() }, &cx).unwrap();
+        assert_eq!(one.len(), 1);
+        for paper in [export::Paper::AsDrawn, export::Paper::A4] {
+            let pdf = excalidraw_rs::pdf::pdf(&one, "one", paper, true, &cx);
+            std::fs::write(format!("{dir}/deck-one-{paper:?}-{dark}.pdf"), pdf).unwrap();
+        }
+        std::fs::write(format!("{dir}/deck-one-{dark}.pptx"), excalidraw_rs::pptx::pptx(&one, true, false, &cx).unwrap()).unwrap();
+        let pages = export::pages(&s.elements, "deck", &Settings::default(), &cx).unwrap();
         let names: Vec<_> = pages.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["Shapes & <texts>", "Lines", "Tall", "Empty"]);
 
-        let pdf = excalidraw_rs::pdf::pdf(&pages, "Dëck", true, &cx);
+        let pdf = excalidraw_rs::pdf::pdf(&pages, "Dëck", export::Paper::AsDrawn, true, &cx);
         std::fs::write(format!("{dir}/deck-{dark}.pdf"), &pdf).unwrap();
         let find = |s: &str| pdf.windows(s.len()).filter(|w| *w == s.as_bytes()).count();
         assert_eq!((find("/Type /Page "), find("/Count 4"), find("/DCTDecode")), (4, 1, 1));
@@ -238,11 +245,11 @@ fn frames_become_pages() {
     // without frames it's all on one page
     let g = Scene::parse(&json!({"type": "excalidraw", "elements": [el("rectangle", 0.0, 0.0, 100.0, 50.0, json!({}))]}).to_string()).unwrap();
     let cx = excalidraw_rs::raster::Context { dark: false, canvas: g.background(), files: &g.files, images: &images };
-    assert_eq!(export::pages(&g.elements, "one", 10.0, &cx).unwrap().len(), 1);
-    assert!(export::pages(&[], "none", 10.0, &cx).is_err());
+    assert_eq!(export::pages(&g.elements, "one", &Settings::default(), &cx).unwrap().len(), 1);
+    assert!(export::pages(&[], "none", &Settings::default(), &cx).is_err());
     let mut g = gallery();
     g.elements.retain(|e| e.kind != excalidraw_rs::model::Kind::Frame);
-    let pages = export::pages(&g.elements, "All kinds", 10.0, &cx).unwrap();
-    std::fs::write(format!("{dir}/gallery.pdf"), excalidraw_rs::pdf::pdf(&pages, "All kinds", true, &cx)).unwrap();
+    let pages = export::pages(&g.elements, "All kinds", &Settings::default(), &cx).unwrap();
+    std::fs::write(format!("{dir}/gallery.pdf"), excalidraw_rs::pdf::pdf(&pages, "All kinds", export::Paper::AsDrawn, true, &cx)).unwrap();
     std::fs::write(format!("{dir}/gallery.pptx"), excalidraw_rs::pptx::pptx(&pages, true, false, &cx).unwrap()).unwrap();
 }

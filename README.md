@@ -32,17 +32,19 @@ The app tells you when there's a newer version, and installs it when you say so.
 - **Library**: keep shapes to use again, and add any of the 230 public libraries of icons and diagram parts without leaving the app
 - **Presentations**: each frame is a slide. Put them in order in the slides panel, and press F5 to show them full screen, by hand or by themselves
 - **PDF and PowerPoint**: a page for each frame. PowerPoint gets shapes and texts you can edit, or images
+- **Charts**: type numbers in a table, or paste cells from Excel or Google Sheets, for a bar, line or radar chart
+- **Command palette**: Ctrl+/ finds anything the app does
 - **Text to diagram**: describe a diagram and an AI service of your choice draws it. It needs your own API key, or a model
   on your computer such as Ollama
 - **Mermaid to Excalidraw**: turns Mermaid into shapes you can edit, without AI
 - **Drawing with AI apps**: Claude, Cursor, VS Code and others can draw in the open window. Connect them in Preferences > AI
 
-Press `?` in the app for the shortcuts, and Ctrl+K for the preferences.
+Press `?` in the app for the shortcuts, and Ctrl+, for the preferences.
 
 ## Differences from the web app
 
-- No live collaboration, shareable links or charts
-- Images can't be cropped, and web embeds only show the page's address
+- No live collaboration or shareable links
+- Web embeds only show the page's address
 - Emoji are drawn in one colour
 - Some shortcuts differ. All tool, view and editor shortcuts can be changed
 

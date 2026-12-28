@@ -571,7 +571,7 @@ pub struct Scene {
     pub app_state: Map<String, Value>,
 }
 
-fn not_a_drawing() -> &'static str {
+pub fn not_a_drawing() -> &'static str {
     crate::lang::plain("app.not_drawing", "This isn't an Excalidraw drawing.")
 }
 

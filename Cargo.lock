@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "excalidraw-rs"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "arboard",
  "aws-lc-rs",
@@ -1315,6 +1315,7 @@ dependencies = [
  "image",
  "libc",
  "libloading",
+ "log",
  "open",
  "rand",
  "raw-window-handle",
@@ -1327,6 +1328,7 @@ dependencies = [
  "tiny-skia 0.12.0",
  "unicode-bidi",
  "ureq",
+ "windows",
  "windows-sys 0.61.2",
  "winresource",
  "x11-dl",

@@ -1,6 +1,6 @@
 [package]
 name = "excalidraw-rs"
-version = "1.5.0"
+version = "1.6.0"
 edition = "2024"
 description = "Excalidraw's editor as a native app for Windows and Linux"
 license = "MIT"
@@ -44,6 +44,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# the same as the interface already uses
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell_Common"] }
 
 [target.'cfg(not(windows))'.dependencies]
 arboard = { version = "3.7.0", features = ["wayland-data-control"] }
@@ -51,6 +53,7 @@ aws-lc-rs = "1"
 eframe = { version = "0.38.1", features = ["glow"] }
 libc = "0.2"
 libloading = "0.8"
+log = "0.4"
 secret-service = { version = "5", features = ["rt-async-io-crypto-rust"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier", "json", "gzip"] }
 x11-dl = "2.21"

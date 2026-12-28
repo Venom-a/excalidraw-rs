@@ -107,7 +107,21 @@ pub fn parse(s: &str) -> Option<Rgba> {
 /// `filter: invert(93%) hue-rotate(180deg)`, as the web app does in dark mode.
 pub fn dark_filter(c: Rgba) -> Rgba {
     let inv = |v: u8| (v as f64 * 0.07 + (255.0 - v as f64) * 0.93).round() / 255.0;
-    let (r, g, b) = (inv(c.0), inv(c.1), inv(c.2));
+    let q = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let [r, g, b] = turn_hue([inv(c.0), inv(c.1), inv(c.2)]).map(q);
+    Rgba(r, g, b, c.3)
+}
+
+/// What looks like this in dark mode, as near as there is something.
+pub fn undo_dark_filter(c: Rgba) -> Rgba {
+    // half a turn twice is a whole one
+    let q = |v: f64| (((0.93 - v) / 0.86).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let [r, g, b] = turn_hue([c.0, c.1, c.2].map(|v| v as f64 / 255.0)).map(q);
+    Rgba(r, g, b, c.3)
+}
+
+/// By half a turn.
+fn turn_hue([r, g, b]: [f64; 3]) -> [f64; 3] {
     let (s, k) = std::f64::consts::PI.sin_cos();
     let m = [
         0.213 + k * 0.787 - s * 0.213,
@@ -120,13 +134,7 @@ pub fn dark_filter(c: Rgba) -> Rgba {
         0.715 - k * 0.715 + s * 0.715,
         0.072 + k * 0.928 + s * 0.072,
     ];
-    let q = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Rgba(
-        q(r * m[0] + g * m[1] + b * m[2]),
-        q(r * m[3] + g * m[4] + b * m[5]),
-        q(r * m[6] + g * m[7] + b * m[8]),
-        c.3,
-    )
+    [0, 3, 6].map(|i| r * m[i] + g * m[i + 1] + b * m[i + 2])
 }
 
 /// Resolves a CSS colour for the given theme; unknown colours become transparent.

@@ -454,7 +454,7 @@ impl Slide<'_, '_> {
 }
 
 /// The width and height of the slides: as most frames are.
-fn slide_size(pages: &[Page]) -> (f64, f64) {
+pub fn slide_size(pages: &[Page]) -> (f64, f64) {
     let shape = |p: &Page| p.bounds.width().max(1.0) / p.bounds.height().max(1.0);
     let like = |a: f64| pages.iter().filter(|p| (shape(p) / a - 1.0).abs() < 0.02).count();
     let mut best = shape(&pages[0]);

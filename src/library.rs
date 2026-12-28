@@ -6,13 +6,13 @@ use crate::browse::Browse;
 use crate::editor::same_elements;
 use crate::geom::*;
 use crate::icons;
-use crate::keys::Action;
 use crate::lang::{fill, fill_plain, plain, t, visual};
 use crate::model::*;
 use crate::raster;
 use crate::shape;
-use crate::ui::{Naming, accent, danger_item, first_button, icon_button, item, paragraph, wrapped};
-use egui::{Align2, Color32, Context, CornerRadius, FontId, Key, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use crate::side::Side;
+use crate::ui::{Naming, accent, danger_item, first_button, icon_button, item, paragraph, search_box, wrapped};
+use egui::{Align2, Color32, Context, CornerRadius, FontId, Key, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -20,8 +20,6 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-/// How wide the panel is.
-pub const PANEL: f32 = 264.0;
 const COLUMNS: usize = 3;
 /// The height of a name.
 const NAME: f32 = 20.0;
@@ -419,7 +417,16 @@ impl Library {
 
     /// Whether something's being typed or dragged here. Esc takes the focus away before the app hears of it.
     pub fn busy(&self) -> bool {
-        self.open && (self.naming.is_some() || self.held.is_some() || self.searching)
+        self.occupied() || self.open && self.searching
+    }
+
+    /// Whether something's being named or dragged here.
+    pub fn occupied(&self) -> bool {
+        self.open && (self.naming.is_some() || self.held.is_some())
+    }
+
+    pub fn stop_naming(&mut self) {
+        self.naming = None;
     }
 
     /// Reads the files aside, as there can be a lot in them. Gives whether that's done.
@@ -455,6 +462,11 @@ impl Library {
     }
 
     /// The public libraries that were added.
+    /// Those that have a name, with their ids.
+    pub fn named(&mut self) -> Vec<(String, String)> {
+        self.items().into_iter().filter(|i| !i.name.trim().is_empty()).map(|i| (i.id, i.name)).collect()
+    }
+
     pub fn origins(&mut self) -> Vec<Origin> {
         self.store().shelves.iter().filter_map(|s| s.origin.clone()).collect()
     }
@@ -559,20 +571,8 @@ fn arrange(items: &[&Item], existing_files: &Files) -> (Vec<Arc<Element>>, Files
 }
 
 impl App {
-    /// Whether the panel is on the screen.
-    pub fn shows_library(&self) -> bool {
-        self.library.open && !self.prefs.zen && !self.view
-    }
-
-    /// Opens or closes the panel. It's where the slides are, so it's one or the other.
     pub fn toggle_library(&mut self) {
-        if self.library.open {
-            self.library.close();
-        } else {
-            self.library.open = true;
-            self.library.naming = None;
-            self.slides.open = false;
-        }
+        self.open_side((!self.library.open).then_some(Side::Library));
     }
 
     /// Keeps what's selected, and asks for its name.
@@ -620,8 +620,7 @@ impl App {
             // there's no panel to name it in
             return self.say(ctx, t("toast.addedToLibrary", "Added to library"));
         }
-        self.slides.open = false;
-        self.library.open = true;
+        self.open_side(Some(Side::Library));
         self.library.search.clear();
         self.library.naming = Some(Naming::new(id, name));
         self.library.fresh = true;
@@ -690,8 +689,7 @@ impl App {
             store.shelves[0].items.drain(..new);
             return self.cant_change_library(ctx, "alerts.errorAddingToLibrary", "Couldn't add item to the library", &e);
         }
-        self.slides.open = false;
-        self.library.open = true;
+        self.open_side(Some(Side::Library));
         self.say(ctx, t("toast.addedToLibrary", "Added to library"));
     }
 
@@ -710,19 +708,21 @@ impl App {
         match write_file(path, text.as_bytes()) {
             Ok(()) => self.say(ctx, fill("toast.fileSavedToFilename", "Saved {filename}", &[("filename", &name)])),
             Err(e) => {
-                let e = e.to_string();
-                self.say(ctx, fill("app.cant_save", "Couldn't save {name}: {reason}", &[("name", &name), ("reason", &e)]));
+                // for the next try
+                self.library.saving = ids;
+                self.cant_save(Ask::SaveLibrary, path, &e);
             }
         }
     }
 
     /// The middle of what the panel leaves of the canvas.
     fn seen_center(&self) -> Pt {
-        self.canvas.to_scene(self.canvas.rect.center() - vec2(self.canvas.right / 2.0, 0.0))
+        let taken = if self.side_at_left() { self.canvas.left } else { 0.0 } - self.canvas.right;
+        self.canvas.to_scene(self.canvas.rect.center() + vec2(taken / 2.0, 0.0))
     }
 
     /// Puts copies of these on the canvas, around `at`.
-    fn insert_items(&mut self, ids: &[String], at: Pt) {
+    pub fn insert_items(&mut self, ids: &[String], at: Pt) {
         self.settle();
         let store = self.library.store();
         let items: Vec<&Item> = ids.iter().filter_map(|i| store.get(i)).collect();
@@ -736,29 +736,10 @@ impl App {
 
     // ----------------------------------------------------------------- panel
 
-    pub fn library_panel(&mut self, ui: &mut Ui, r: Rect) {
+    pub fn library_panel(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        ui.set_width(r.width());
-        ui.set_height(r.height());
-        // or clicks would go to the canvas
-        ui.interact(r, ui.scope_id().with("panel"), Sense::click_and_drag());
-        ui.painter().rect_filled(r, 0.0, ui.visuals().panel_fill);
-        ui.painter().vline(r.left(), r.y_range(), ui.visuals().window_stroke);
         let here = self.library.wake(&ctx);
         self.library.searching = false;
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(12.0, 10.0))));
-        let ui = &mut inner;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(Action::Library.name()).size(15.0).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, icons::CLOSE, t("buttons.close", "Close"), false, true, 24.0, "").clicked() {
-                    self.toggle_library();
-                }
-                let more = icon_button(ui, icons::MORE, t("buttons.menu", "Menu"), false, here, 24.0, "");
-                egui::Popup::menu(&more).show(|ui| self.library_menu(ui));
-            });
-        });
-        ui.add_space(6.0);
         if !here {
             paragraph(ui, "labels.libraryLoadingMessage", "Loading library…");
             return;
@@ -775,6 +756,13 @@ impl App {
             }
             ui.add_space(6.0);
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    self.library_search(ui, ui.available_width() - 32.0);
+                    let more = icon_button(ui, icons::MORE, t("buttons.menu", "Menu"), false, true, 28.0, "");
+                    egui::Popup::menu(&more).show(|ui| self.library_menu(ui));
+                });
+                ui.add_space(4.0);
                 if items.is_empty() && self.ed.selected.is_empty() {
                     ui.add_space(ui.available_height() * 0.3);
                     let color = accent(ui.visuals().dark_mode);
@@ -786,10 +774,6 @@ impl App {
                         wrapped(ui, plain("library.hint_emptyLibrary", en), |t| t.color(weak));
                     });
                     return;
-                }
-                if !items.is_empty() {
-                    self.library_search(ui);
-                    ui.add_space(4.0);
                 }
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.library_items(ui, &items));
             });
@@ -824,18 +808,11 @@ impl App {
         });
     }
 
-    fn library_search(&mut self, ui: &mut Ui) {
+    fn library_search(&mut self, ui: &mut Ui, width: f32) {
         let hint = t("library.search.inputPlaceholder", "Search library");
-        let edit = egui::TextEdit::singleline(&mut self.library.search).hint_text(hint).margin(Margin::symmetric(8, 5));
-        let edit = ui.add(edit.desired_width(f32::INFINITY));
+        let edit = search_box(ui, &mut self.library.search, hint, width);
         self.library.searching = edit.has_focus();
-        if self.library.search.is_empty() {
-            return;
-        }
-        let at = Rect::from_center_size(edit.rect.right_center() - vec2(14.0, 0.0), vec2(20.0, 20.0));
-        let mut over = ui.new_child(egui::UiBuilder::new().max_rect(at));
-        let clear = icon_button(&mut over, icons::CLOSE, t("library.search.clearSearch", "Clear search"), false, true, 20.0, "");
-        if clear.clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape))) {
+        if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.library.search.clear();
         }
     }

@@ -91,6 +91,15 @@ pub fn winding(p: Pt, poly: &[Pt]) -> i32 {
     n
 }
 
+/// How far apart two segments are.
+pub fn segments_apart([a, b]: [Pt; 2], [c, d]: [Pt; 2]) -> f64 {
+    if segment_intersection(a, b, c, d).is_some() {
+        return 0.0;
+    }
+    let to = |p: Pt, a: Pt, b: Pt| dist(p, closest_on_segment(p, a, b));
+    to(a, c, d).min(to(b, c, d)).min(to(c, a, b)).min(to(d, a, b))
+}
+
 /// Where segments `a`-`b` and `c`-`d` cross.
 pub fn segment_intersection(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<Pt> {
     let (r, s) = (sub(b, a), sub(d, c));

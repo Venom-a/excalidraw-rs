@@ -18,6 +18,16 @@ use tiny_skia::{
 pub struct Images(RefCell<HashMap<String, Option<Rc<Pixmap>>>>);
 
 impl Images {
+    /// How large an image is by itself.
+    pub fn natural_size(&self, id: &str, files: &Files) -> Option<(f64, f64)> {
+        let file = files.get(id)?;
+        if file.mime_type.contains("svg") {
+            let tree = resvg::usvg::Tree::from_data_nested(&file.bytes()?, &Default::default(), &Default::default()).ok()?;
+            return Some((tree.size().width() as f64, tree.size().height() as f64));
+        }
+        self.get(id, files).map(|p| (p.width() as f64, p.height() as f64))
+    }
+
     pub fn get(&self, id: &str, files: &Files) -> Option<Rc<Pixmap>> {
         if let Some(p) = self.0.borrow().get(id) {
             return p.clone();
