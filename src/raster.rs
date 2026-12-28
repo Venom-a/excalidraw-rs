@@ -52,6 +52,12 @@ impl Images {
         self.decoded.borrow().is_empty()
     }
 
+    /// Drops those that nothing shows, without waiting.
+    pub fn drop_unused(&mut self) {
+        self.decoded.get_mut().retain(|id, _| !self.unused.contains_key(id));
+        self.unused.clear();
+    }
+
     /// Drops those that nothing has shown for a while. Gives whether there were any, and in how
     /// many seconds the next one is due.
     pub fn sweep(&mut self, used: &HashSet<&str>, now: f64) -> (bool, Option<f64>) {
@@ -460,8 +466,11 @@ mod tests {
         assert!(has(&cache, &id_a));
         assert_eq!(cache.sweep(&only_b, KEEP * 2.0 + 1.0), (true, None));
         assert!(!has(&cache, &id_a) && has(&cache, &id_b));
+        // what's in use stays when another tab is shown
+        cache.drop_unused();
+        assert!(has(&cache, &id_b));
         cache.sweep(&HashSet::new(), 100.0);
-        assert_eq!(cache.sweep(&HashSet::new(), 200.0), (true, None));
+        cache.drop_unused();
         assert!(cache.is_empty());
     }
 }

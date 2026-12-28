@@ -105,14 +105,10 @@ impl PartialEq for Content {
 impl Eq for Content {}
 
 impl Hash for Content {
-    /// Only goes by some of it, as there can be many megabytes. Comparing looks at everything.
+    /// There can be many megabytes, for which a checksum is faster. Comparing looks at everything.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        let b = self.0.data_url.as_bytes();
-        b.len().hash(state);
-        for part in 0..8 {
-            let at = b.len() / 8 * part;
-            b[at..b.len().min(at + 64)].hash(state);
-        }
+        state.write_usize(self.0.data_url.len());
+        state.write_u32(crc32fast::hash(self.0.data_url.as_bytes()));
     }
 }
 

@@ -234,6 +234,7 @@ impl Canvas {
         (self.bar, self.pointer, self.time) = (other.bar, other.pointer, other.time);
         // they'd take up memory for nothing
         other.cache.clear();
+        other.images.drop_unused();
         other.beams.clear();
         other.line = None;
     }
