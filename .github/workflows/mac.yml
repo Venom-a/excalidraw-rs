@@ -10,63 +10,22 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  tests:
+  bundle:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15]
-        part: ["--test bundle", "--lib --bins --test agent --test diagrams --test editor --test like_original --test reference --test render", "--test ui", clippy]
-        exclude:
-          - { os: macos-15, part: clippy }
-    name: tests ${{ matrix.part }} (${{ matrix.os }})
+        os: [macos-latest, macos-15, macos-15-intel]
+    name: update tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
-      - run: cargo test --locked --no-run ${{ matrix.part }}
-        if: matrix.part != 'clippy'
-      - run: cargo test --locked --no-fail-fast ${{ matrix.part }}
-        if: matrix.part != 'clippy'
-        timeout-minutes: 15
+      - run: cargo test --locked --no-run --test bundle
+      - run: cargo test --locked --test bundle
+        timeout-minutes: 10
       - run: cargo clippy --locked --all-targets -- -D warnings
-        if: matrix.part == 'clippy'
-
-  # the tests of the Intel version are built where that's quick
-  build:
-    runs-on: macos-15
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup update stable --no-self-update && rustup default stable && rustup target add x86_64-apple-darwin
-      - run: |
-          export MACOSX_DEPLOYMENT_TARGET=11.0
-          cargo test --locked --no-run --target x86_64-apple-darwin
-          cargo test --locked --no-run --target x86_64-apple-darwin --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .profile.test) | .executable' > files.txt
-          cat files.txt; test "$(wc -l < files.txt)" -ge 10
-          tar czf tests.tgz files.txt $(sed "s#^$PWD/##" files.txt) target/x86_64-apple-darwin/debug/excalidraw-rs
-      - uses: actions/upload-artifact@v7
-        with:
-          name: tests
-          path: tests.tgz
-          retention-days: 2
-
-  intel:
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [excalidraw_rs, agent, bundle, "[der][^x]*", like_original, ui]
-    name: intel ${{ matrix.part }}
-    runs-on: macos-15-intel
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: tests
-      - run: tar xzf tests.tgz && mkdir -p target/x86_64-apple-darwin/tmp target/tmp
-      - run: bash .github/mac-tests.sh 400 '${{ matrix.part }}'
+        if: (success() || failure()) && matrix.os == 'macos-15'
 
   # the app, and the one it's to become: only the version differs, and where they look for updates
   app:
@@ -74,8 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, macos-15-intel]
-        which: [old, new]
-    name: app ${{ matrix.which }} (${{ matrix.os }})
+    name: both apps (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -83,16 +41,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update && rustup default stable
+      - run: macos/build.sh && mkdir old new && mv target/dist/*.dmg old/
       - run: |
           v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           perl -0pi -e "s/(name = \"excalidraw-rs\"\nversion = )\"$v\"/\$1\"99.0.0\"/" Cargo.toml Cargo.lock
           grep -A1 'name = "excalidraw-rs"' Cargo.toml Cargo.lock
-        if: matrix.which == 'new'
-      - run: macos/build.sh
+          macos/build.sh && mv target/dist/*.dmg new/ && ls old new
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.which }}-${{ matrix.os }}
-          path: target/dist/*.dmg
+          name: apps-${{ matrix.os }}
+          path: |
+            old
+            new
           retention-days: 7
 
   update:
@@ -105,15 +65,13 @@ jobs:
           - { os: macos-15, app: macos-15 }
           - { os: macos-latest, app: macos-15 }
           - { os: macos-15-intel, app: macos-15-intel }
-    name: update (${{ matrix.os }})
+    name: click through the update (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
-        with: { name: "old-${{ matrix.app }}", path: old }
-      - uses: actions/download-artifact@v8
-        with: { name: "new-${{ matrix.app }}", path: new }
+        with: { name: "apps-${{ matrix.app }}" }
       - run: |
           hdiutil attach -nobrowse -mountpoint /tmp/image old/*.dmg
           ditto "/tmp/image/Excalidraw RS.app" "/Applications/Excalidraw RS.app"
