@@ -2127,13 +2127,16 @@ impl App {
                     let texture = if let Some(mut t) = old {
                         t.set(image, egui::TextureOptions::LINEAR);
                         Picture::Own(t)
-                    } else if own >= self.canvas.alone
-                        && let Some(p) = self.canvas.sheets.place(ctx, &image, max_side as usize)
-                    {
-                        Picture::Shared(p)
                     } else {
-                        own += 1;
-                        Picture::Own(ctx.load_texture(&e.id, image, egui::TextureOptions::LINEAR))
+                        let shared = own >= self.canvas.alone;
+                        let place = if shared { self.canvas.sheets.place(ctx, image, max_side as usize) } else { Err(image) };
+                        place.map_or_else(
+                            |image| {
+                                own += 1;
+                                Picture::Own(ctx.load_texture(&e.id, image, egui::TextureOptions::LINEAR))
+                            },
+                            Picture::Shared,
+                        )
                     };
                     Cached {
                         element: e.clone(),
@@ -2180,6 +2183,7 @@ impl App {
             );
             self.canvas.cache.insert(e.id.clone(), entry);
         }
+        self.canvas.sheets.send();
         let mut dropped = false;
         if !self.canvas.images.is_empty() {
             let used = all.iter().filter_map(|e| e.file_id.as_deref()).collect();
