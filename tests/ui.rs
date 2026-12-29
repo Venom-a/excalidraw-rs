@@ -1728,6 +1728,13 @@ fn many_shapes_share_textures() {
         e.fill_style = ["hachure", "solid"][i % 2].into();
         scene.elements.push(e.into());
     }
+    // on a busy computer it takes a few frames until all have been drawn at another zoom
+    let settle = |h: &mut H| {
+        let mut before = u64::MAX;
+        while std::mem::replace(&mut before, h.state().canvas.rasterized) != before {
+            h.run_steps(5);
+        }
+    };
     let look = |name: &str, alone: usize| {
         let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("many-{}.excalidraw", new_id()));
         std::fs::write(&file, scene.to_file()).unwrap();
@@ -1735,22 +1742,22 @@ fn many_shapes_share_textures() {
         std::fs::remove_file(&file).unwrap();
         h.state_mut().canvas.alone = alone;
         h.state_mut().canvas.forget_shapes();
-        h.run_steps(20);
+        settle(&mut h);
         let all = h.ctx.tex_manager().read().num_allocated();
         let mut seen = vec![shot(&mut h, &format!("many-{name}"))];
         // nearer, further away, moved, and with some of them gone
         for (n, key) in [Key::Plus, Key::Plus, Key::Minus, Key::Minus, Key::Minus].into_iter().enumerate() {
             h.key_press_modifiers(CTRL, key);
-            h.run_steps(20);
+            settle(&mut h);
             seen.push(shot(&mut h, &format!("many-{name}-{n}")));
         }
         h.key_press_modifiers(CTRL, Key::A);
         h.run_steps(2);
         h.key_press_modifiers(CTRL, Key::D);
-        h.run_steps(20);
+        settle(&mut h);
         seen.push(shot(&mut h, &format!("many-{name}-twice")));
         press(&mut h, Key::Delete);
-        h.run_steps(20);
+        settle(&mut h);
         seen.push(shot(&mut h, &format!("many-{name}-gone")));
         (all, seen)
     };
