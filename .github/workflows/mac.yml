@@ -5,68 +5,54 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  intel:
-    name: click through the update (Intel)
-    runs-on: macos-15-intel
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup update stable --no-self-update && rustup default stable
-      # what it's to become was made before
-      - uses: actions/download-artifact@v8
-        with: { name: apps-macos-15-intel, run-id: 52523202720, github-token: "${{ github.token }}" }
-      - run: rm -r old && mkdir old && macos/build.sh && mv target/dist/*.dmg old/ && ls old new
-        env:
-          EXCALIDRAW_RS_UPDATES: http://127.0.0.1:8123/latest
-      - run: bash .github/install.sh && python3 .github/use-update.py
-        timeout-minutes: 7
-      - uses: actions/upload-artifact@v7
-        if: success() || failure()
-        with: { name: update-intel, path: logs, retention-days: 3 }
-
-  intel-tests:
-    name: update tests (Intel)
-    runs-on: macos-15-intel
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup update stable --no-self-update && rustup default stable
-      - run: cargo test --locked --test bundle
-
-  # everything in one, as there are few of these
-  apple:
+  app:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-latest]
-    name: all of the update (Apple Silicon, ${{ matrix.os }})
+        os: [macos-15, macos-15-intel]
+    name: build and use the app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: macos/build.sh && mkdir old && cp target/dist/*.dmg old/ && shasum -a 256 old/*
+      - uses: actions/upload-artifact@v7
+        with: { name: "app-${{ matrix.os }}", path: old, retention-days: 7 }
+      - run: |
+          bash .github/install.sh
+          codesign --verify --deep --strict "/Applications/Excalidraw RS.app"
+          lipo -archs "/Applications/Excalidraw RS.app/Contents/MacOS/excalidraw-rs"
+          ls "/Applications/Excalidraw RS.app/Contents/Resources/licenses"
+      - run: python3 .github/use-app.py 60
+        timeout-minutes: 5
+      - run: python3 .github/use-real.py
+        timeout-minutes: 5
+        if: success() || failure()
+      - run: cargo test --release --locked --lib -- --ignored the_real_release the_keychain
+        if: success() || failure()
+      - uses: actions/upload-artifact@v7
+        if: success() || failure()
+        with: { name: "use-${{ matrix.os }}", path: logs, retention-days: 3 }
+
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    name: all tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
-      # the app, and the one it's to become: only the version differs, and where they look for updates
-      - run: |
-          macos/build.sh && mkdir old new && mv target/dist/*.dmg old/
-          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          cp Cargo.toml Cargo.lock /tmp/
-          perl -0pi -e "s/(name = \"excalidraw-rs\"\nversion = )\"$v\"/\$1\"99.0.0\"/" Cargo.toml Cargo.lock
-          macos/build.sh && mv target/dist/*.dmg new/ && ls old new
-          mv /tmp/Cargo.toml /tmp/Cargo.lock .
-        env:
-          EXCALIDRAW_RS_UPDATES: http://127.0.0.1:8123/latest
-      - run: bash .github/install.sh && python3 .github/use-update.py
-        timeout-minutes: 7
-      - uses: actions/upload-artifact@v7
-        if: success() || failure()
-        with: { name: "update-${{ matrix.os }}", path: logs, retention-days: 3 }
-      - run: cargo test --locked --test bundle
-        if: success() || failure()
+      - run: cargo test --locked --no-run
+      - run: cargo test --locked --no-fail-fast
+        timeout-minutes: 15
       - run: cargo clippy --locked --all-targets -- -D warnings
         if: (success() || failure()) && matrix.os == 'macos-latest'
