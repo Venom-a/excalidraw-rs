@@ -1301,6 +1301,9 @@ impl App {
                 ctx.request_repaint();
             } else {
                 let texture = self.draw_items(ctx, &i.elements, &i.files, r.width() as f64, 4.0);
+                if self.library.pictures.len() >= crate::sheets::LISTED {
+                    self.library.forget_pictures();
+                }
                 self.library.pictures.insert(i.id.clone(), Picture { look, texture });
             }
         }

@@ -16,11 +16,12 @@ use crate::pie::{self, Slicing};
 use crate::raster::{self, Images, PixelRect};
 use crate::recognize::recognize;
 use crate::shape::{self, Drawing};
+use crate::sheets::{Picture, Sheets};
 use crate::snapping::{self, Around, Guide};
 use crate::text;
 use crate::trail::{self, Trail};
 use crate::typing;
-use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Shape as Paint, Stroke, TextureHandle, pos2, vec2};
+use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Shape as Paint, Stroke, pos2, vec2};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::rc::Rc;
@@ -127,7 +128,7 @@ struct Cached {
     hole: Option<Bounds>,
     scale: f64,
     region: PixelRect,
-    texture: TextureHandle,
+    texture: Picture,
     frame: u64,
 }
 
@@ -155,6 +156,9 @@ pub struct Canvas {
     pub flow: Option<Flow>,
     pub images: Images,
     cache: HashMap<String, Cached>,
+    sheets: Sheets,
+    /// From how many on small shapes share textures.
+    pub alone: usize,
     pub pointer: Option<Pos2>,
     /// Whether the mouse is over the canvas and not over a panel.
     hovered: bool,
@@ -210,6 +214,8 @@ impl Default for Canvas {
             flow: None,
             images: Images::default(),
             cache: HashMap::new(),
+            sheets: Sheets::default(),
+            alone: 256,
             pointer: None,
             hovered: false,
             clicked: None,
@@ -2009,6 +2015,7 @@ impl App {
         let view = self.canvas.view_bounds();
         let started = Instant::now();
         let mut stale = false;
+        let mut own = self.canvas.cache.values().filter(|c| matches!(c.texture, Picture::Own(_))).count();
 
         let all = self.ed.scene.elements.clone();
         let mut elements = slide.map_or_else(|| all.clone(), |f| crate::present::contents(&all, f));
@@ -2115,12 +2122,18 @@ impl App {
                         [region.w as usize, region.h as usize],
                         pm.data(),
                     );
-                    let texture = match old {
-                        Some(mut c) => {
-                            c.texture.set(image, egui::TextureOptions::LINEAR);
-                            c.texture
-                        }
-                        None => ctx.load_texture(&e.id, image, egui::TextureOptions::LINEAR),
+                    // one that was shared makes room first
+                    let old = old.and_then(|c| if let Picture::Own(t) = c.texture { Some(t) } else { None });
+                    let texture = if let Some(mut t) = old {
+                        t.set(image, egui::TextureOptions::LINEAR);
+                        Picture::Own(t)
+                    } else if own >= self.canvas.alone
+                        && let Some(p) = self.canvas.sheets.place(ctx, &image, max_side as usize)
+                    {
+                        Picture::Shared(p)
+                    } else {
+                        own += 1;
+                        Picture::Own(ctx.load_texture(&e.id, image, egui::TextureOptions::LINEAR))
                     };
                     Cached {
                         element: e.clone(),
@@ -2162,7 +2175,7 @@ impl App {
             painter.image(
                 entry.texture.id(),
                 Rect::from_min_size(min, size),
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                entry.texture.uv(),
                 Color32::from_white_alpha((alpha * 255.0).round() as u8),
             );
             self.canvas.cache.insert(e.id.clone(), entry);
