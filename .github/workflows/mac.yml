@@ -1,0 +1,58 @@
+name: Mac
+on:
+  push:
+    branches: [mac-tests]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable && rustc --version && sw_vers
+      - run: cargo test --locked --no-fail-fast
+      # left out above, as it asks the user on a computer of theirs
+      - run: cargo test --locked --lib -- --ignored the_keychain_keeps_the_key
+        if: success() || failure()
+      - uses: actions/upload-artifact@v7
+        if: success() || failure()
+        with:
+          name: pictures-${{ matrix.os }}
+          path: target/tmp/*.png
+          retention-days: 3
+
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: macos/build.sh
+      - name: The AI apps' end answers
+        run: |
+          ask='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
+          echo "$ask" | "target/dist/Excalidraw RS.app/Contents/MacOS/excalidraw-rs" --mcp | tee /dev/stderr | grep -q '"serverInfo"'
+      - name: The app opens
+        run: |
+          open "target/dist/Excalidraw RS.app"
+          sleep 15
+          mkdir -p shots
+          screencapture -x shots/window.png || true
+          ps -Ao pid,rss,comm | grep -i "MacOS/excalidraw-rs"
+      - uses: actions/upload-artifact@v7
+        if: success() || failure()
+        with:
+          name: window
+          path: shots
+          retention-days: 3
