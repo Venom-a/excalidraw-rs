@@ -679,7 +679,7 @@ impl App {
         ] {
             let actions: Vec<Action> = SHORTCUTS.iter().filter(|s| s.section == section).map(|s| s.action).collect();
             let actions: Vec<Action> = actions.into_iter().filter(|a| wanted.has(a.plain_name(), &self.all_keys(*a))).collect();
-            let rows: Vec<Fixed> = rows.iter().filter(|r| !r.2.is_empty() && wanted.has(plain(r.0, r.1), r.2)).copied().collect();
+            let rows: Vec<Fixed> = rows.iter().filter(|r| !r.2.is_empty() && wanted.has(plain(r.0, r.1), &lang::keys(r.2))).copied().collect();
             if actions.is_empty() && rows.is_empty() {
                 continue;
             }
@@ -777,8 +777,8 @@ impl App {
 /// What the mouse does as well.
 fn with_mouse(action: Action) -> Option<String> {
     match action {
-        Action::ZoomIn | Action::ZoomOut => Some(format!("Ctrl+{}", plain("keys.mmb", "Scroll wheel"))),
-        Action::Duplicate => Some(format!("Alt+{}", plain("helpDialog.drag", "drag"))),
+        Action::ZoomIn | Action::ZoomOut => Some(lang::keys(&format!("Ctrl+{}", plain("keys.mmb", "Scroll wheel")))),
+        Action::Duplicate => Some(lang::keys(&format!("Alt+{}", plain("helpDialog.drag", "drag")))),
         _ => None,
     }
 }
@@ -830,7 +830,7 @@ fn fixed(ui: &mut Ui, rows: &[Fixed]) {
         row(ui, |ui| {
             ui.label(t(key, english));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(lang::visual(keys)).size(12.0).weak());
+                ui.label(RichText::new(lang::visual(&lang::keys(keys))).size(12.0).weak());
             });
         });
     }

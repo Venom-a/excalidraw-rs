@@ -92,7 +92,37 @@ mod system {
     use resvg::usvg::fontdb::{Family, Query};
 
     pub const ARIAL: &[&str] = &["Arial", "Liberation Sans", "Arimo", "Nimbus Sans"];
-    pub const CODE: &[&str] = &["Cascadia Mono", "Cascadia Code", "Consolas"];
+    pub const CODE: &[&str] = &["Cascadia Mono", "Cascadia Code", "Consolas", "Menlo"];
+    #[cfg(target_os = "macos")]
+    pub const FALLBACKS: &[&str] = &[
+        // has Arabic and Hebrew too
+        "Arial",
+        EMOJI,
+        "Apple Symbols",
+        "STIX Two Math",
+        "Hiragino Sans GB",
+        "Hiragino Sans",
+        "Apple SD Gothic Neo",
+        "Kohinoor Devanagari",
+        "Kohinoor Bangla",
+        "Kohinoor Telugu",
+        "Kohinoor Gujarati",
+        "Tamil Sangam MN",
+        "Mukta Mahee",
+        "Noto Sans Kannada",
+        "Malayalam Sangam MN",
+        "Sinhala Sangam MN",
+        "Noto Sans Oriya",
+        "Thonburi",
+        "Lao Sangam MN",
+        "Khmer Sangam MN",
+        "Noto Sans Myanmar",
+        "Noto Sans Armenian",
+        "Kefa",
+        // has a little of nearly everything
+        "Arial Unicode MS",
+    ];
+    #[cfg(not(target_os = "macos"))]
     pub const FALLBACKS: &[&str] = &[
         "Noto Sans",
         "DejaVu Sans",
@@ -131,7 +161,7 @@ mod system {
         "Noto Sans Ethiopic",
         "FreeSans",
     ];
-    /// Comes with the program: Linux' own usually has pictures, which can't be drawn as outlines.
+    /// Comes with the program: the system's own usually has pictures, which can't be drawn as outlines.
     pub const EMOJI: &str = "Noto Emoji";
 
     /// The font's file, and which one in it.

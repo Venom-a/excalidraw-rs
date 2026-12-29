@@ -7,6 +7,7 @@ use excalidraw_rs::color;
 use excalidraw_rs::connect::{Client, Connections, Status};
 use excalidraw_rs::editor::{ArrowType, global_points};
 use excalidraw_rs::geom::*;
+use excalidraw_rs::lang::keys as shortcut;
 use excalidraw_rs::model::*;
 use excalidraw_rs::shape;
 use std::path::PathBuf;
@@ -39,9 +40,9 @@ fn start_at_home(dir: Option<PathBuf>, open: Option<PathBuf>) -> H {
 }
 
 fn leave(h: &mut H) {
-    #[cfg(windows)]
+    #[cfg(not(target_os = "linux"))]
     eframe::App::on_exit(h.state_mut());
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     eframe::App::on_exit(h.state_mut(), None);
 }
 
@@ -535,7 +536,7 @@ fn the_toolbar_can_be_elsewhere() {
         assert!(!h.state().ed.selected.is_empty());
         let stroke = h.get_by_label("Stroke").rect();
         let lock = h.get_by_label_contains("Keep selected tool active after drawing").rect();
-        let zoom = h.get_by_label("Zoom out (Ctrl+-)").rect();
+        let zoom = h.get_by_label(&shortcut("Zoom out (Ctrl+-)")).rect();
         assert_eq!(stroke.left() > 700.0, place == Toolbar::Left, "{place:?}: {stroke:?}");
         match place {
             Toolbar::Left => assert!(lock.right() < 40.0 && zoom.left() > 40.0),
@@ -573,7 +574,7 @@ fn the_toolbar_can_be_elsewhere() {
         h.run_steps(3);
         shot(&mut h, &format!("toolbar-{place:?}-tabs"));
         let tabs: Vec<_> = h.get_all_by_role(egui::accesskit::Role::Tab).map(|t| t.rect()).collect();
-        let new = h.get_by_label("New (Ctrl+N)").rect();
+        let new = h.get_by_label(&shortcut("New (Ctrl+N)")).rect();
         let crosses: Vec<_> = h.get_all_by_label_contains("Close Untitled").map(|t| t.rect()).collect();
         assert_eq!((tabs.len(), crosses.len()), (2, 2));
         let right = place == Toolbar::Right;
@@ -604,7 +605,7 @@ fn the_toolbar_can_be_elsewhere() {
             let front = tabs[if right { tabs.len() - 1 - front } else { front }];
             front.left() > -1.0 && front.right() < 1441.0
         };
-        assert!(shown(&h) && h.get_by_label("New (Ctrl+N)").rect().right() < 1440.0 && h.get_by_label("New (Ctrl+N)").rect().left() > 0.0);
+        assert!(shown(&h) && h.get_by_label(&shortcut("New (Ctrl+N)")).rect().right() < 1440.0 && h.get_by_label(&shortcut("New (Ctrl+N)")).rect().left() > 0.0);
         while h.state().tab_count() > 1 {
             let last = h.state().tab_count() - 1;
             let ctx = h.ctx.clone();
@@ -615,7 +616,7 @@ fn the_toolbar_can_be_elsewhere() {
         // zen mode's button isn't on anything
         h.state_mut().prefs.zen = true;
         shot(&mut h, &format!("toolbar-{place:?}-zen"));
-        let (exit, zoom) = (h.get_by_label("Exit zen mode").rect(), h.get_by_label("Zoom out (Ctrl+-)").rect());
+        let (exit, zoom) = (h.get_by_label("Exit zen mode").rect(), h.get_by_label(&shortcut("Zoom out (Ctrl+-)")).rect());
         assert!((exit.center().x - zoom.center().x).abs() > 700.0);
         h.state_mut().prefs.zen = false;
         h.run_steps(2);
@@ -1031,7 +1032,7 @@ fn closing_the_last_tab_goes_home() {
     h.run_steps(2);
     assert!(home(&h));
     // there are no tabs, and preferences are over the page
-    assert!(h.query_by_label("New (Ctrl+N)").is_none());
+    assert!(h.query_by_label(&shortcut("New (Ctrl+N)")).is_none());
     h.get_by_label("New drawing").click();
     h.run_steps(3);
     assert!(!h.state().at_home() && h.state().tab_count() == 1);
@@ -1219,7 +1220,7 @@ fn drawings_are_open_in_tabs() {
     // each has its own elements, view and steps to undo, and they share the colours
     h.state_mut().ed.style.stroke = "#e03131".into();
     h.run_steps(3);
-    h.get_by_label("New (Ctrl+N)").click();
+    h.get_by_label(&shortcut("New (Ctrl+N)")).click();
     h.run_steps(3);
     assert_eq!(names(&h), ["first", "Untitled"]);
     assert!(els(&h).is_empty() && !h.state().ed.can_undo() && h.state().canvas.zoom == 1.0);
@@ -1633,11 +1634,11 @@ fn export_and_other_dialogs() {
     press(&mut h, Key::Escape);
     menu(&mut h, "Edit");
     shot(&mut h, "menu-edit");
-    h.get_by_label("Undo Ctrl+Z").click();
+    h.get_by_label(&shortcut("Undo Ctrl+Z")).click();
     h.run_steps(3);
     assert!(els(&h).is_empty());
     menu(&mut h, "Edit");
-    h.get_by_label("Redo Ctrl+Shift+Z").click();
+    h.get_by_label(&shortcut("Redo Ctrl+Shift+Z")).click();
     h.run_steps(3);
     assert_eq!(els(&h).len(), 1);
     let p = pos2(500.0, 200.0);
@@ -1914,17 +1915,17 @@ fn zen_mode_leaves_only_the_tools() {
     drag(&mut h, pos2(400.0, 200.0), pos2(600.0, 320.0));
     h.state_mut().prefs.minimap = true;
     h.run_steps(3);
-    let others = ["Undo (Ctrl+Z)", "New (Ctrl+N)", "Opacity", "Minimap", "Side panel"];
-    for name in others {
+    let others = ["Undo (Ctrl+Z)", "New (Ctrl+N)", "Opacity", "Minimap", "Side panel"].map(shortcut);
+    for name in &others {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
     key(&mut h, Key::Z, Modifiers::ALT);
     h.run_steps(3);
     shot(&mut h, "zen");
-    for name in others {
+    for name in &others {
         assert!(h.query_by_label(name).is_none(), "{name}");
     }
-    assert!(h.query_by_label("Zoom in (Ctrl++)").is_some() && h.query_by_label("Edit").is_some());
+    assert!(h.query_by_label(&shortcut("Zoom in (Ctrl++)")).is_some() && h.query_by_label("Edit").is_some());
     // drawing goes on, up to below the menu
     press(&mut h, Key::O);
     drag(&mut h, pos2(700.0, 45.0), pos2(800.0, 120.0));
@@ -1932,7 +1933,7 @@ fn zen_mode_leaves_only_the_tools() {
     assert_eq!((els(&h)[1].x, els(&h)[1].y), (700.0, 45.0));
     menu(&mut h, "Exit zen mode");
     assert!(!h.state().prefs.zen);
-    assert!(h.query_by_label("Undo (Ctrl+Z)").is_some() && h.query_by_label("Exit zen mode").is_none());
+    assert!(h.query_by_label(&shortcut("Undo (Ctrl+Z)")).is_some() && h.query_by_label("Exit zen mode").is_none());
 }
 
 #[test]
@@ -1946,7 +1947,7 @@ fn view_mode_changes_nothing() {
     h.run_steps(3);
     assert!(h.state().view);
     shot(&mut h, "view");
-    assert!(h.query_by_label("Undo (Ctrl+Z)").is_none() && h.query_by_label("Opacity").is_none());
+    assert!(h.query_by_label(&shortcut("Undo (Ctrl+Z)")).is_none() && h.query_by_label("Opacity").is_none());
     // the mouse moves the canvas, whatever it's on
     drag(&mut h, pos2(400.0, 250.0), pos2(500.0, 280.0));
     assert_eq!(h.state().canvas.to_screen([400.0, 200.0]), pos2(500.0, 230.0));
@@ -1972,7 +1973,7 @@ fn view_mode_changes_nothing() {
     offers(&h, &["Copy", "Copy to clipboard as PNG"], &["Cut", "Arrange", "Delete"]);
     press(&mut h, Key::Escape);
     menu(&mut h, "Edit");
-    assert!(in_menu(&h, "Clear canvas Ctrl+Delete").accesskit_node().is_disabled());
+    assert!(in_menu(&h, &shortcut("Clear canvas Ctrl+Delete")).accesskit_node().is_disabled());
     assert!(!in_menu(&h, "Minimap").accesskit_node().is_disabled());
     menu(&mut h, "View mode");
     assert!(!h.state().view && same(&h) && h.state().ed.selected.is_empty());
@@ -2003,7 +2004,7 @@ fn the_minimap_shows_and_moves_the_view() {
     let image = egui::accesskit::Role::Image;
     assert!(!h.state().prefs.minimap && h.query_by_role_and_label(image, "Minimap").is_none());
     let b = h.get_by_role_and_label(TILE, "Minimap").rect();
-    let plus = h.get_by_label("Zoom in (Ctrl++)").rect();
+    let plus = h.get_by_label(&shortcut("Zoom in (Ctrl++)")).rect();
     assert!(b.left() >= plus.right() && b.left() < plus.right() + 4.0 && b.top() == plus.top(), "{b:?} {plus:?}");
     h.get_by_role_and_label(TILE, "Minimap").click();
     h.run_steps(3);
@@ -2011,7 +2012,7 @@ fn the_minimap_shows_and_moves_the_view() {
     let map = |h: &H| h.get_by_role_and_label(image, "Minimap").rect();
     let r = map(&h);
     assert_eq!(r.size(), vec2(200.0, 140.0));
-    let zoom = h.get_by_label("Zoom in (Ctrl++)").rect();
+    let zoom = h.get_by_label(&shortcut("Zoom in (Ctrl++)")).rect();
     assert!(r.left() < zoom.left() && r.bottom() < zoom.top(), "{r:?} {zoom:?}");
     // in the middle of what's in the window, larger, it's what the mouse holds
     h.state_mut().canvas.zoom_to(3.0);
@@ -2358,7 +2359,7 @@ fn preferences_are_kept() {
     let dir = std::env::temp_dir().join(format!("excalidraw-rs-prefs-{}", new_id()));
     let mut h = start_with(Some(dir.clone()), None);
     menu(&mut h, "Edit");
-    h.get_by_label("Preferences Ctrl+,").click();
+    h.get_by_label(&shortcut("Preferences Ctrl+,")).click();
     h.run_steps(3);
     shot(&mut h, "prefs-appearance");
     h.get_by_label("Dark mode").click();
@@ -2410,7 +2411,7 @@ fn shortcuts_can_be_changed() {
     key(&mut h, Key::ControlLeft, CTRL);
     assert!(h.state().recording.action.is_some());
     key(&mut h, Key::J, CTRL);
-    assert_eq!(keys(&h, rectangle), "Ctrl+J");
+    assert_eq!(keys(&h, rectangle), shortcut("Ctrl+J"));
     assert!(h.state().recording.action.is_none());
 
     // what's taken stays with what has it
@@ -2440,7 +2441,7 @@ fn shortcuts_can_be_changed() {
     for (event, name) in [(Event::Copy, "Ctrl+C"), (Event::Paste("x".into()), "Ctrl+V")] {
         h.event(event);
         h.run_steps(2);
-        h.get_by_label(&format!("{name} can't be used as a shortcut here."));
+        h.get_by_label(&format!("{} can't be used as a shortcut here.", shortcut(name)));
     }
     for k in [Key::Enter, Key::Space, Key::Tab, Key::ArrowLeft] {
         press(&mut h, k);
@@ -2450,10 +2451,10 @@ fn shortcuts_can_be_changed() {
     press(&mut h, Key::Backspace);
     assert_eq!(keys(&h, Action::Tool(Tool::Ellipse)), "");
     shot(&mut h, "keys-changed");
-    h.get_by_label("Zoom in: Ctrl++").scroll_to_me();
+    h.get_by_label(&shortcut("Zoom in: Ctrl++")).scroll_to_me();
     h.run_steps(5);
     shot(&mut h, "keys-view");
-    h.get_by_label("New: Ctrl+N").scroll_to_me();
+    h.get_by_label(&shortcut("New: Ctrl+N")).scroll_to_me();
     h.run_steps(5);
     shot(&mut h, "keys-editor");
     press(&mut h, Key::Escape);
@@ -2470,7 +2471,7 @@ fn shortcuts_can_be_changed() {
         key(&mut h, k, m);
         assert_eq!(h.state().tool, tool, "{k:?}");
     }
-    h.get_by_label("Rectangle (Ctrl+J)");
+    h.get_by_label(&shortcut("Rectangle (Ctrl+J)"));
     press(&mut h, Key::M);
     assert!(matches!(h.state().dialog, Some(Dialog::Describe)));
     press(&mut h, Key::Escape);
@@ -2481,7 +2482,7 @@ fn shortcuts_can_be_changed() {
 
     // they're kept
     let mut h = start_with(Some(dir.clone()), None);
-    assert_eq!((keys(&h, rectangle), keys(&h, line)), ("Ctrl+J".into(), "D".into()));
+    assert_eq!((keys(&h, rectangle), keys(&h, line)), (shortcut("Ctrl+J"), "D".into()));
     h.state_mut().dialog = Some(Dialog::Preferences(Page::Shortcuts));
     h.run_steps(3);
     h.get_by_label("Reset all shortcuts").click();
@@ -2522,7 +2523,7 @@ fn hints_can_be_hidden() {
     h.run_steps(2);
     assert!(there(&h, "Click to start multiple points") && !there(&h, "again to change arrow type"));
     menu(&mut h, "Edit");
-    h.get_by_label("Preferences Ctrl+,").click();
+    h.get_by_label(&shortcut("Preferences Ctrl+,")).click();
     h.run_steps(3);
     h.get_by_label("Toolbar hints").click();
     h.run_steps(3);
@@ -2614,8 +2615,8 @@ fn shapes_can_have_links() {
     let link = |h: &H| els(h)[0].link.clone();
     press(&mut h, Key::R);
     drag(&mut h, pos2(500.0, 300.0), pos2(700.0, 450.0));
-    assert_eq!(h.state().keys(Action::Link), "Ctrl+K");
-    h.get_by_label("Link (Ctrl+K)").click();
+    assert_eq!(h.state().keys(Action::Link), shortcut("Ctrl+K"));
+    h.get_by_label(&shortcut("Link (Ctrl+K)")).click();
     h.run_steps(3);
     // what's typed isn't a shortcut, and it's completed
     write(&mut h, "excalidraw.com/dr");
@@ -2719,11 +2720,11 @@ fn arrows_are_edited_with_a_button() {
     let mut h = start();
     press(&mut h, Key::A);
     drag(&mut h, pos2(500.0, 300.0), pos2(700.0, 450.0));
-    h.get_by_label("Edit arrow (Ctrl+Enter)").click();
+    h.get_by_label(&shortcut("Edit arrow (Ctrl+Enter)")).click();
     h.run_steps(3);
     assert!(h.state().line_editing().is_some());
     shot(&mut h, "edit-arrow");
-    h.get_by_label("Edit arrow (Ctrl+Enter)").click();
+    h.get_by_label(&shortcut("Edit arrow (Ctrl+Enter)")).click();
     h.run_steps(3);
     assert!(h.state().line_editing().is_none());
     // with the keys too, and a line as well
@@ -2766,7 +2767,7 @@ fn a_new_tab_keeps_the_tool() {
     drag_with(&mut h, &[pos2(400.0, 300.0), pos2(450.0, 250.0), pos2(500.0, 320.0)], Modifiers::NONE);
     assert_eq!(els(&h)[0].kind, Kind::Freedraw);
     press(&mut h, Key::E);
-    h.get_by_label("New (Ctrl+N)").click();
+    h.get_by_label(&shortcut("New (Ctrl+N)")).click();
     h.run_steps(3);
     assert_eq!((h.state().tab_count(), h.state().tool), (3, Tool::Eraser));
     press(&mut h, Key::R);
@@ -2813,12 +2814,12 @@ fn shortcuts_are_searched() {
     assert!(field.top() > button.bottom() && h.get_by_label("Rectangle: R").rect().top() > field.bottom());
     shot(&mut h, "keys-search");
     // by the keys, those that can't be changed too
-    search(&mut h, "ctrl+z");
-    assert!(has(&h, "Undo: Ctrl+Z") && !has(&h, "Rectangle: R"));
-    search(&mut h, "ctrl zoom");
-    assert!(has(&h, "Zoom in: Ctrl++") && !has(&h, "Undo: Ctrl+Z"));
+    search(&mut h, &shortcut("Ctrl+Z").to_lowercase());
+    assert!(has(&h, &shortcut("Undo: Ctrl+Z")) && !has(&h, "Rectangle: R"));
+    search(&mut h, &shortcut("Ctrl zoom").to_lowercase());
+    assert!(has(&h, &shortcut("Zoom in: Ctrl++")) && !has(&h, &shortcut("Undo: Ctrl+Z")));
     search(&mut h, "paste");
-    assert!(has(&h, "Paste") && has(&h, "Ctrl+V"));
+    assert!(has(&h, "Paste") && has(&h, &shortcut("Ctrl+V")));
     shot(&mut h, "keys-search-fixed");
     search(&mut h, "qqq");
     assert!(has(&h, "No matches found..."));
@@ -2835,7 +2836,7 @@ fn shortcuts_are_searched() {
     h.get_by_label("Rectangle: R").click();
     h.run_steps(3);
     key(&mut h, Key::J, CTRL);
-    assert_eq!(h.state().keys(Action::Tool(Tool::Rectangle)), "Ctrl+J");
+    assert_eq!(h.state().keys(Action::Tool(Tool::Rectangle)), shortcut("Ctrl+J"));
     assert_eq!(h.state().keys_search, "rectangle");
     press(&mut h, Key::Escape);
     assert!(h.state().keys_search.is_empty() && h.state().dialog.is_some());
@@ -2869,16 +2870,16 @@ fn the_canvas_is_cleared_with_a_shortcut() {
     assert!(h.state().dialog.is_none() && els(&h).len() == count);
     menu(&mut h, "Edit");
     shot(&mut h, "menu-edit-clear");
-    h.get_by_label("Clear canvas Ctrl+Delete");
+    h.get_by_label(&shortcut("Clear canvas Ctrl+Delete"));
     press(&mut h, Key::Escape);
     // with other keys
     key(&mut h, Key::Questionmark, Modifiers::SHIFT);
     h.state_mut().keys_search = "clear".into();
     h.run_steps(3);
-    h.get_by_label("Clear canvas: Ctrl+Delete").click();
+    h.get_by_label(&shortcut("Clear canvas: Ctrl+Delete")).click();
     h.run_steps(3);
     key(&mut h, Key::Backspace, CTRL);
-    h.get_by_label("Clear canvas: Ctrl+Backspace");
+    h.get_by_label(&shortcut("Clear canvas: Ctrl+Backspace"));
     shot(&mut h, "keys-clear");
     h.state_mut().dialog = None;
     key(&mut h, Key::Delete, CTRL);
@@ -2949,7 +2950,7 @@ fn ai_apps_can_be_set_up_and_kept_out() {
     let mut h = start_with(Some(dir.clone()), None);
     assert!(h.state().link.is_some());
     menu(&mut h, "Edit");
-    h.get_by_label("Preferences Ctrl+,").click();
+    h.get_by_label(&shortcut("Preferences Ctrl+,")).click();
     h.run_steps(3);
     h.get_by_label("AI").click();
     h.run_steps(3);
@@ -3091,6 +3092,8 @@ fn ai_service() -> String {
 
 #[test]
 fn a_description_becomes_a_diagram() {
+    #[cfg(target_os = "macos")]
+    excalidraw_rs::secret::without_keychain();
     let wait = |h: &mut H, done: &dyn Fn(&App) -> bool| {
         for _ in 0..500 {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -3114,7 +3117,7 @@ fn a_description_becomes_a_diagram() {
     click(&mut h, field);
     write(&mut h, "sk-very-secret");
     menu(&mut h, "Save key");
-    h.get_by_label_contains(if cfg!(windows) { "encrypted by Windows" } else { "encrypted by Linux" });
+    h.get_by_label_contains(&excalidraw_rs::lang::system("encrypted by Windows"));
     let saved = std::fs::read_to_string(dir.join("settings.json")).unwrap();
     assert!(saved.contains("\"Claude\"") && !saved.contains("very-secret"));
     h.get_by_label("Remove").click();
@@ -6684,4 +6687,29 @@ fn only_the_buttons_turn_texts() {
     key(&mut h, Key::A, CTRL);
     write(&mut h, "abc مرحبا");
     assert_eq!(last(&h).direction(), Some(true));
+}
+
+/// Nothing but the app's logic runs while the window is covered or minimised.
+#[test]
+fn a_hidden_window_asks_before_it_closes() {
+    let mut h = start();
+    let close = |h: &mut H| {
+        let ctx = h.ctx.clone();
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        let mut frame = eframe::Frame::_new_kittest();
+        let out = ctx.run_logic(&input, |ctx| eframe::App::logic(h.state_mut(), ctx, &mut frame));
+        out.viewport_commands.get(&egui::ViewportId::ROOT).cloned().unwrap_or_default()
+    };
+    use egui::ViewportCommand as V;
+    h.state_mut().set_tool(Tool::Rectangle);
+    drag(&mut h, pos2(400.0, 300.0), pos2(500.0, 400.0));
+    assert!(h.state().ed.is_dirty());
+    let told = close(&mut h);
+    assert!(told.contains(&V::CancelClose) && told.contains(&V::Focus) && !told.contains(&V::Close), "{told:?}");
+    assert!(matches!(h.state().dialog, Some(Dialog::Unsaved(Next::Quit))));
+    // with nothing to save it closes
+    let mut h = start();
+    let told = close(&mut h);
+    assert!(told.contains(&V::Close) && h.state().dialog.is_none(), "{told:?}");
 }

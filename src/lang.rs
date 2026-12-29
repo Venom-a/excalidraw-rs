@@ -219,7 +219,22 @@ fn mirrored(c: char) -> char {
 
 /// A text about Windows, for the system that this is.
 pub fn system(text: &str) -> String {
-    if cfg!(windows) { text.into() } else { text.replace("Windows", "Linux").replace("ویندوز", "لینوکس") }
+    match std::env::consts::OS {
+        "windows" => text.into(),
+        "macos" => text.replace("Windows", "macOS").replace("ویندوز", "macOS"),
+        _ => text.replace("Windows", "Linux").replace("ویندوز", "لینوکس"),
+    }
+}
+
+/// Keys as they're called on this system's keyboards.
+pub fn keys(text: &str) -> String {
+    if !cfg!(target_os = "macos") {
+        return text.into();
+    }
+    // Cmd+Tab goes from app to app
+    let tab = text.ends_with("Tab");
+    // some languages have their own name for it
+    text.replace("Strg", "Ctrl").replace("Ctrl", if tab { "Ctrl" } else { "Cmd" }).replace("Alt", "Option")
 }
 
 #[cfg(test)]

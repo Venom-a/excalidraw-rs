@@ -1,12 +1,12 @@
-//! A native port of Excalidraw, for Windows and Linux.
+//! A native port of Excalidraw, for Windows, Linux and macOS.
 
 pub mod agent;
 pub mod ai;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[path = "linux/alt.rs"]
 pub mod alt;
 pub mod app;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[path = "linux/appimage.rs"]
 pub mod appimage;
 pub mod browse;
@@ -17,6 +17,9 @@ pub mod color;
 pub mod commands;
 pub mod numbers;
 pub mod crop;
+#[cfg(target_os = "macos")]
+#[path = "macos/delegate.rs"]
+pub mod delegate;
 pub mod find;
 pub mod pick;
 pub mod connect;
@@ -69,7 +72,8 @@ pub mod trail;
 pub mod typing;
 pub mod ui;
 pub mod update;
-#[cfg_attr(not(windows), path = "linux/window.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/window.rs")]
+#[cfg_attr(target_os = "macos", path = "macos/window.rs")]
 pub mod window;
 pub mod convert;
 pub mod pie;

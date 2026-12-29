@@ -7,7 +7,7 @@ use crate::editor::{Align, ArrowType, Ids, Order, arrow_type, stroke_width};
 use crate::fonts;
 use crate::icons;
 use crate::keys::Action;
-use crate::lang::{fill_plain, is_rtl, lines, plain, t};
+use crate::lang::{self, fill_plain, is_rtl, lines, plain, t};
 use crate::model::{Element, Kind, Roundness};
 use crate::note;
 use crate::text;
@@ -251,7 +251,9 @@ impl Hint {
         }
         // as they're called on the user's keyboard
         let named = |k: &str| match k {
-            "Ctrl" => plain("keys.ctrl", "Ctrl").to_string(),
+            "Ctrl" if cfg!(target_os = "macos") => plain("keys.cmd", "Cmd").to_string(),
+            "Alt" if cfg!(target_os = "macos") => plain("keys.option", "Option").into(),
+            "Ctrl" => plain("keys.ctrl", "Ctrl").into(),
             "Shift" => plain("keys.shift", "Shift").into(),
             "Alt" => plain("keys.alt", "Alt").into(),
             "Enter" => plain("keys.enter", "Enter").into(),
@@ -1580,7 +1582,7 @@ impl App {
         let one = if let [e] = &selection[..] { Some(e) } else { None };
         let act = |icon, a: Action| Entry::new(icon, a.name(), self.keys(a), Do::Act(a));
         let entry = |icon, label, what| Entry::new(icon, label, String::new(), what);
-        let copy = Entry::new(icons::COPY, t("labels.copy", "Copy"), "Ctrl+C".into(), Do::Copy);
+        let copy = Entry::new(icons::COPY, t("labels.copy", "Copy"), lang::keys("Ctrl+C"), Do::Copy);
         let mut pictures = vec![act(icons::PNG, Action::CopyPng), act(icons::SVG, Action::CopySvg)];
         if self.selected_text().is_some() {
             pictures.push(entry(icons::COPY, t("labels.copyText", "Copy to clipboard as text"), Do::CopyText));
@@ -1589,9 +1591,9 @@ impl App {
             return vec![vec![copy], pictures];
         }
         let edit = vec![
-            Entry::new(icons::CUT, t("labels.cut", "Cut"), "Ctrl+X".into(), Do::Cut),
+            Entry::new(icons::CUT, t("labels.cut", "Cut"), lang::keys("Ctrl+X"), Do::Cut),
             copy,
-            Entry::new(icons::PASTE, t("labels.paste", "Paste"), "Ctrl+V".into(), Do::Paste),
+            Entry::new(icons::PASTE, t("labels.paste", "Paste"), lang::keys("Ctrl+V"), Do::Paste),
         ];
         let mut frames = vec![];
         if one.is_some_and(|e| e.kind == Kind::Frame) {
@@ -1790,7 +1792,7 @@ impl App {
         ui.set_width(menu_width(ui, shown.iter().map(|(n, k)| (*n, &k[..]))));
         ui.spacing_mut().item_spacing.y = 1.0;
         if !self.view {
-            if icon_item(ui, icons::PASTE, t("labels.paste", "Paste"), "Ctrl+V", None) {
+            if icon_item(ui, icons::PASTE, t("labels.paste", "Paste"), &lang::keys("Ctrl+V"), None) {
                 self.paste_from_clipboard(&ctx, false);
             }
             if icon_item(ui, icons::PASTE, Action::PastePlain.name(), &self.keys(Action::PastePlain), None) {

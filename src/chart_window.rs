@@ -257,7 +257,7 @@ impl App {
             egui::ScrollArea::both().id_salt("chart table").max_height(left.height() - 46.0).show(ui, |ui| table_cells(ui, w));
             ui.spacing_mut().item_spacing.y = 4.0;
             let small = |s: &str| RichText::new(s).size(12.0).weak();
-            ui.label(small(t("app.chart_paste", "Paste cells from Excel or Google Sheets with Ctrl+V")));
+            ui.label(small(&crate::lang::keys(t("app.chart_paste", "Paste cells from Excel or Google Sheets with Ctrl+V"))));
             let (rows, columns) = ((w.cells.len() - 1).to_string(), (w.cells[0].len() - 1).to_string());
             let values = [("rows", &*rows), ("columns", &*columns)];
             ui.label(small(&fill("app.chart_used", "{rows} of 50 rows, {columns} of 10 columns", &values)));

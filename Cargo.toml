@@ -2,7 +2,7 @@
 name = "excalidraw-rs"
 version = "1.7.0"
 edition = "2024"
-description = "Excalidraw's editor as a native app for Windows and Linux"
+description = "Excalidraw's editor as a native app for Windows, Linux and macOS"
 license = "MIT"
 readme = "README.md"
 publish = false
@@ -19,7 +19,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 rand = "0.10.5"
 raw-window-handle = "0.6.2"
-resvg = { version = "0.51.0", default-features = false, features = ["system-fonts", "text"] }
+resvg = { version = "0.51.0", default-features = false, features = ["memmap-fonts", "system-fonts", "text"] }
 rfd = "0.18.0"
 rustybuzz = "0.20.1"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -49,16 +49,26 @@ windows-sys = { version = "0.61", features = [
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell_Common"] }
 
 [target.'cfg(not(windows))'.dependencies]
-arboard = { version = "3.7.0", features = ["wayland-data-control"] }
 aws-lc-rs = "1"
+ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier", "json", "gzip"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.7.0", features = ["wayland-data-control"] }
 eframe = { version = "0.38.1", features = ["glow"] }
 libc = "0.2"
 libloading = "0.8"
 log = "0.4"
 secret-service = { version = "5", features = ["rt-async-io-crypto-rust"] }
-ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier", "json", "gzip"] }
 x11-dl = "2.21"
 x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb"] }
+
+# the same as the interface already uses
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
+security-framework = "3"
+winit = { version = "0.30", default-features = false }
 
 # Optimise dependencies (rasteriser, GUI) even in debug builds.
 [profile.dev.package."*"]

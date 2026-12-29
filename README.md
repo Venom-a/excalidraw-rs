@@ -2,7 +2,7 @@
 
 ![Excalidraw RS for Windows and Linux: hand-drawn like diagrams, a native Rust app, works offline, AI apps can draw too, free and open source](docs/banner.png)
 
-[Excalidraw](https://github.com/excalidraw/excalidraw)'s editor as a native app for Windows and Linux, written in Rust.
+[Excalidraw](https://github.com/excalidraw/excalidraw)'s editor as a native app for Windows, Linux and macOS, written in Rust.
 No browser inside. It opens and saves regular `.excalidraw` files.
 
 This is an independent project, not made or endorsed by the Excalidraw team.
@@ -23,6 +23,8 @@ All are for 64-bit PCs. The Windows files aren't signed, so Windows may warn abo
 Linux needs to be about as new as Ubuntu 22.04 or Debian 12, with FUSE.
 
 The app tells you when there's a newer version, and installs it when you say so.
+
+For a Mac there's no download yet: [build it](#build-it) yourself.
 
 ## What it does
 
@@ -57,6 +59,9 @@ With [Rust](https://rustup.rs) installed:
     cargo build --release
 
 `installer\build.ps1` makes the Windows downloads, and `linux\build.ps1` the AppImage, in Docker. `cargo test` runs the tests.
+
+On a Mac, `macos/build.sh` makes `target/dist/Excalidraw RS.app`, which you can drag to Applications. The window is drawn by
+the GPU with Metal. Shortcuts have Cmd in the place of Ctrl, and Option in the place of Alt.
 
 ## License
 

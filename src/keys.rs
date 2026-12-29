@@ -369,7 +369,9 @@ impl Combo {
         // the same key on most keyboards; and whether these take Shift depends on the keyboard
         let key = if key == Key::Equals { Key::Plus } else { key };
         let shift = m.shift && !matches!(key, Key::Plus | Key::Questionmark);
-        Combo { ctrl: m.command, alt: m.alt, shift, key }
+        // on a Mac it's Cmd, but Cmd+Tab never gets here
+        let ctrl = m.command || m.ctrl && key == Key::Tab;
+        Combo { ctrl, alt: m.alt, shift, key }
     }
 
     /// What was pressed, and what else that may stand for, the likeliest first: signs are on other
@@ -437,13 +439,13 @@ impl Combo {
 
     /// As it's shown.
     pub fn label(self) -> String {
-        self.write(match self.key {
+        crate::lang::keys(&self.write(match self.key {
             Key::ArrowLeft => plain("labels.left", "Left"),
             Key::ArrowRight => plain("labels.right", "Right"),
             Key::ArrowUp => plain("app.up", "Up"),
             Key::ArrowDown => plain("app.down", "Down"),
             k => key_name(k),
-        })
+        }))
     }
 
     fn parse(s: &str) -> Option<Self> {
@@ -512,6 +514,10 @@ impl Keys {
 
     /// What a press of a key is to do.
     pub fn find(&self, key: Key, physical: Option<Key>, m: Modifiers) -> Option<Action> {
+        // on a Mac that's another key than Cmd, and with it a letter isn't the tool's
+        if m.ctrl && !m.command && key != Key::Tab {
+            return None;
+        }
         Combo::pressed(key, physical, m).into_iter().find_map(|c| self.user(c))
     }
 
@@ -562,13 +568,13 @@ mod tests {
         no_two_the_same(&k);
         for (i, s) in SHORTCUTS.iter().enumerate() {
             assert_eq!(s.action.place(), i, "{} is there twice", s.id);
-            assert_eq!(k.label(s.action), s.keys);
+            assert_eq!(k.label(s.action), crate::lang::keys(s.keys));
             assert!(k.get(s.action).is_none_or(Combo::is_free), "{}", s.id);
             assert!(!s.action.works_while_typing() || k.get(s.action).unwrap().is_free_while_typing(), "{}", s.id);
             assert!(!s.action.name().is_empty());
         }
         for (a, keys) in SECOND {
-            assert_eq!(k.second(a).map(Combo::label).as_deref(), Some(keys));
+            assert_eq!(k.second(a).map(Combo::label), Some(crate::lang::keys(keys)));
             assert!(k.second(a).is_some_and(Combo::is_free), "{keys}");
         }
         assert!(TOOLS.iter().all(|i| SHORTCUTS.iter().any(|s| s.action == Action::Tool(i.tool))));
@@ -608,7 +614,7 @@ mod tests {
         k.set(Action::Grid, y);
         no_two_the_same(&k);
         assert_eq!((k.user(y.unwrap()), k.second(Action::Redo)), (Some(Action::Grid), None));
-        assert_eq!(k.label(Action::Redo), "Ctrl+Shift+Z");
+        assert_eq!(k.label(Action::Redo), crate::lang::keys("Ctrl+Shift+Z"));
         k.set(Action::Grid, Combo::parse("Ctrl+'"));
         assert_eq!(k.second(Action::Redo), y);
         // and to what's chosen instead of the first
@@ -628,11 +634,11 @@ mod tests {
         let s = r#"{"undo":"Ctrl+U","redo":"Ctrl+U","lock":"Ctrl+C","grid":"nonsense","of_the_future":"J","save":"Ctrl+D"}"#;
         let k: Keys = serde_json::from_str(s).unwrap();
         no_two_the_same(&k);
-        assert_eq!((k.label(Action::Undo), k.label(Action::Redo)), ("Ctrl+U".into(), "Ctrl+Shift+Z".into()));
-        assert_eq!(k.label(Action::Save), "Ctrl+D");
+        assert_eq!((k.label(Action::Undo), k.label(Action::Redo)), (crate::lang::keys("Ctrl+U"), crate::lang::keys("Ctrl+Shift+Z")));
+        assert_eq!(k.label(Action::Save), crate::lang::keys("Ctrl+D"));
         assert_eq!(k.label(Action::Duplicate), "");
-        assert_eq!(k.label(Action::Lock), "Ctrl+Shift+L");
-        assert_eq!(k.label(Action::Grid), "Ctrl+'");
+        assert_eq!(k.label(Action::Lock), crate::lang::keys("Ctrl+Shift+L"));
+        assert_eq!(k.label(Action::Grid), crate::lang::keys("Ctrl+'"));
     }
 
     /// Signs are elsewhere on other keyboards.
@@ -686,5 +692,18 @@ mod tests {
         let mut none = Keys::default();
         none.set(Action::Tool(Tool::Arrow), None);
         assert_eq!(none.find(Key::A, Some(Key::Q), Modifiers::NONE), None);
+    }
+
+    /// Cmd+Tab is the system's there, so that it's Ctrl for tabs, and Cmd for all else.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_has_its_own_keys() {
+        let k = Keys::default();
+        assert_eq!(k.find(Key::Tab, None, Modifiers::CTRL), Some(Action::NextTab));
+        assert_eq!(k.find(Key::Tab, None, Modifiers::CTRL | Modifiers::SHIFT), Some(Action::PreviousTab));
+        assert_eq!(k.find(Key::S, None, Modifiers::CTRL), None);
+        assert_eq!(k.find(Key::S, None, Modifiers::MAC_CMD | Modifiers::COMMAND), Some(Action::Save));
+        let labels = [Action::PreviousTab, Action::Save, Action::CopyStyle].map(|a| k.label(a));
+        assert_eq!(labels, ["Ctrl+Shift+Tab", "Cmd+S", "Cmd+Option+C"]);
     }
 }

@@ -1316,6 +1316,9 @@ dependencies = [
  "libc",
  "libloading",
  "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "open",
  "rand",
  "raw-window-handle",
@@ -1323,6 +1326,7 @@ dependencies = [
  "rfd",
  "rustybuzz",
  "secret-service",
+ "security-framework",
  "serde",
  "serde_json",
  "tiny-skia 0.12.0",
@@ -1331,6 +1335,7 @@ dependencies = [
  "ureq",
  "windows",
  "windows-sys 0.61.2",
+ "winit",
  "winresource",
  "x11-dl",
  "x11rb",
@@ -1479,6 +1484,7 @@ checksum = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f"
 dependencies = [
  "fontconfig-parser",
  "log",
+ "memmap2",
  "slotmap",
  "tinyvec",
 ]

@@ -32,7 +32,7 @@ pub enum Edition {
 
 /// The file that starts this app. It may not be the one that runs.
 pub fn program() -> std::io::Result<PathBuf> {
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     if let Some(f) = crate::appimage::file() {
         return Ok(f.into());
     }
@@ -42,7 +42,7 @@ pub fn program() -> std::io::Result<PathBuf> {
 impl Edition {
     /// The installer leaves its uninstaller next to the program.
     fn of(program: &Path) -> Edition {
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         if crate::appimage::is_one(program) {
             return Edition::AppImage;
         }
@@ -296,8 +296,12 @@ pub struct Updates {
 impl Updates {
     /// For the program that's running.
     pub fn new() -> Option<Updates> {
+        // there are no releases for it
+        if cfg!(target_os = "macos") {
+            return None;
+        }
         // a copy that someone built themselves is theirs to replace
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         crate::appimage::file()?;
         let program = program().ok()?;
         clean_up(&program);
@@ -490,7 +494,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_appimage_is_replaced() {
         use std::os::unix::fs::PermissionsExt;

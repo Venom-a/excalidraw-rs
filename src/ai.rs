@@ -538,6 +538,8 @@ mod tests {
 
     #[test]
     fn keys_are_kept_apart_and_only_sent_safely() {
+        #[cfg(target_os = "macos")]
+        crate::secret::without_keychain();
         let mut s = Settings::default();
         assert!(!s.is_ready());
         assert!(s.set_key(" sk-1 ") && s.is_ready());
