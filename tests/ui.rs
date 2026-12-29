@@ -23,22 +23,12 @@ fn start_with(dir: Option<PathBuf>, open: Option<PathBuf>) -> H {
     h
 }
 
-/// Draws nothing.
-struct Blank;
-impl egui_kittest::TestRenderer for Blank {
-    fn handle_delta(&mut self, delta: &mut egui::TexturesDelta) {
-        delta.clear();
-    }
-    fn render(&mut self, ctx: &egui::Context, _: &egui::FullOutput) -> Result<image::RgbaImage, String> {
-        let size = ctx.content_rect().size() * ctx.pixels_per_point();
-        Ok(image::RgbaImage::from_pixel(size.x as u32, size.y as u32, image::Rgba([255; 4])))
-    }
-}
-
 fn start_at_home(dir: Option<PathBuf>, open: Option<PathBuf>) -> H {
-    let b = Harness::builder().with_size(vec2(1440.0, 800.0)).with_max_steps(30).with_step_dt(1.0 / 60.0);
-    let b = if std::env::var_os("NO_PICTURES").is_some() { b.renderer(Blank) } else { b.wgpu() };
-    let mut h = b
+    let mut h = Harness::builder()
+        .with_size(vec2(1440.0, 800.0))
+        .with_max_steps(30)
+        .with_step_dt(1.0 / 60.0)
+        .wgpu()
         .build_eframe(|cc| {
             let mut app = App::new(&cc.egui_ctx, dir, open);
             app.file_dialogs = false;
@@ -1693,8 +1683,7 @@ fn an_svg_has_the_size_thats_chosen() {
 fn a_big_drawing_stays_quick() {
     let mut scene = Scene::default();
     let ed = excalidraw_rs::editor::Editor::default();
-    let many = std::env::var("BIG").map_or(3000, |n| n.parse().unwrap());
-    for i in 0..many {
+    for i in 0..3000 {
         let mut e = ed.new_element(
             [Kind::Rectangle, Kind::Ellipse, Kind::Diamond][i % 3].clone(),
             [(i % 60) as f64 * 130.0, (i / 60) as f64 * 110.0],
@@ -1708,15 +1697,6 @@ fn a_big_drawing_stays_quick() {
     std::fs::write(&file, scene.to_file()).unwrap();
     let mut h = start_with(None, Some(file.clone()));
     std::fs::remove_file(&file).unwrap();
-    h.run_steps(3);
-    let out = h.output();
-    let meshes = h.ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
-    let sizes: Vec<_> = meshes.iter().map(|m| match &m.primitive {
-        egui::epaint::Primitive::Mesh(m) => (m.vertices.len(), m.indices.len()),
-        _ => (0, 0),
-    }).collect();
-    println!("{} meshes, {} corners, {} indices, biggest {:?}", sizes.len(), sizes.iter().map(|s| s.0).sum::<usize>(),
-        sizes.iter().map(|s| s.1).sum::<usize>(), sizes.iter().max());
     shot(&mut h, "big");
     let t = std::time::Instant::now();
     for i in 0..20 {
