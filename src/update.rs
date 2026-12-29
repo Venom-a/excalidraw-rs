@@ -591,7 +591,12 @@ mod tests {
     #[test]
     #[ignore]
     fn the_real_release_is_found_and_whole() {
-        for edition in [Edition::Installed, Edition::Portable] {
+        for edition in [
+            Edition::Installed,
+            Edition::Portable,
+            #[cfg(target_os = "macos")]
+            Edition::Bundle,
+        ] {
             let r = find(SOURCE, edition, "0.9.9").unwrap().unwrap();
             println!("{r:?}");
             assert_eq!(download(SOURCE, &r, &AtomicU64::new(0)).unwrap().len() as u64, r.size);
