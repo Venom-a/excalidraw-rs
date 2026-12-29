@@ -122,6 +122,7 @@
     "update_auto": "Buscar actualizaciones automáticamente",
     "update_about": "Se consulta a GitHub cuál es la versión más reciente al iniciar la aplicación y una vez al día. No se envía nada de sus dibujos ni se instala nada sin su permiso.",
     "update_damaged": "La descarga estaba dañada. Inténtelo de nuevo.",
+    "update_move": "La aplicación no se puede actualizar donde está. Muévela a la carpeta Aplicaciones, ábrela allí e inténtalo de nuevo.",
     "cant_update": "No se pudo instalar la actualización: {reason}",
     "keys_about": "Haz clic en un atajo para cambiarlo y pulsa las teclas nuevas. Esc cancela y Retroceso lo deja sin atajo.",
     "keys_reset_all": "Restablecer todos los atajos",

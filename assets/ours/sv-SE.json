@@ -122,6 +122,7 @@
     "update_auto": "Sök efter uppdateringar automatiskt",
     "update_about": "Appen frågar GitHub efter den senaste versionen när den startar och en gång om dagen. Inget från dina ritningar skickas och inget installeras förrän du säger ja.",
     "update_damaged": "Nedladdningen var skadad. Försök igen.",
+    "update_move": "Appen kan inte uppdateras där den ligger. Flytta den till mappen Program, öppna den där och försök igen.",
     "cant_update": "Uppdateringen kunde inte installeras: {reason}",
     "keys_about": "Klicka på ett kortkommando för att ändra det och tryck sedan på de nya tangenterna. Esc avbryter och Backsteg tar bort kortkommandot.",
     "keys_reset_all": "Återställ alla kortkommandon",

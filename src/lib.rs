@@ -10,6 +10,9 @@ pub mod app;
 #[path = "linux/appimage.rs"]
 pub mod appimage;
 pub mod browse;
+#[cfg(target_os = "macos")]
+#[path = "macos/bundle.rs"]
+pub mod bundle;
 pub mod canvas;
 pub mod chart;
 pub mod chart_window;

@@ -122,6 +122,7 @@
     "update_auto": "Vyhledávat aktualizace automaticky",
     "update_about": "Aplikace se při spuštění a jednou denně zeptá GitHubu na nejnovější verzi. Z vašich kreseb se nic neodesílá a bez vašeho souhlasu se nic nenainstaluje.",
     "update_damaged": "Stažený soubor byl poškozen. Zkuste to znovu.",
+    "update_move": "Aplikaci nelze na jejím současném místě aktualizovat. Přesuňte ji do složky Aplikace, otevřete ji tam a zkuste to znovu.",
     "cant_update": "Aktualizaci se nepodařilo nainstalovat: {reason}",
     "keys_about": "Klikněte na zkratku, kterou chcete změnit, a stiskněte nové klávesy. Esc změnu zruší, Backspace zkratku odebere.",
     "keys_reset_all": "Obnovit všechny zkratky",

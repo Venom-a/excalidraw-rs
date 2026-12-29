@@ -122,6 +122,7 @@
     "update_auto": "Rechercher automatiquement les mises à jour",
     "update_about": "L'application demande à GitHub quelle est la dernière version à son démarrage et une fois par jour. Rien n'est envoyé de vos dessins et rien n'est installé sans votre accord.",
     "update_damaged": "Le téléchargement était endommagé. Réessayez.",
+    "update_move": "L'application ne peut pas être mise à jour là où elle se trouve. Déplacez-la dans le dossier Applications, ouvrez-la depuis cet endroit et réessayez.",
     "cant_update": "La mise à jour n'a pas pu être installée : {reason}",
     "keys_about": "Cliquez sur un raccourci pour le modifier, puis appuyez sur les nouvelles touches. Échap annule et Retour arrière le laisse sans raccourci.",
     "keys_reset_all": "Réinitialiser tous les raccourcis",
