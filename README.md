@@ -1,6 +1,6 @@
 # Excalidraw RS
 
-![Excalidraw RS for Windows and Linux: hand-drawn like diagrams, a native Rust app, works offline, AI apps can draw too, free and open source](docs/banner.png)
+![Excalidraw RS for Windows, Linux and macOS: hand-drawn like diagrams, a native Rust app, works offline, AI apps can draw too, free and open source](docs/banner.png)
 
 [Excalidraw](https://github.com/excalidraw/excalidraw)'s editor as a native app for Windows, Linux and macOS, written in Rust.
 No browser inside. It opens and saves regular `.excalidraw` files.
