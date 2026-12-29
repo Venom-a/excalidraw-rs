@@ -6685,3 +6685,28 @@ fn only_the_buttons_turn_texts() {
     write(&mut h, "abc مرحبا");
     assert_eq!(last(&h).direction(), Some(true));
 }
+
+/// Nothing but the app's logic runs while the window is covered or minimised.
+#[test]
+fn a_hidden_window_asks_before_it_closes() {
+    let mut h = start();
+    let close = |h: &mut H| {
+        let ctx = h.ctx.clone();
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        let mut frame = eframe::Frame::_new_kittest();
+        let out = ctx.run_logic(&input, |ctx| eframe::App::logic(h.state_mut(), ctx, &mut frame));
+        out.viewport_commands.get(&egui::ViewportId::ROOT).cloned().unwrap_or_default()
+    };
+    use egui::ViewportCommand as V;
+    h.state_mut().set_tool(Tool::Rectangle);
+    drag(&mut h, pos2(400.0, 300.0), pos2(500.0, 400.0));
+    assert!(h.state().ed.is_dirty());
+    let told = close(&mut h);
+    assert!(told.contains(&V::CancelClose) && told.contains(&V::Focus) && !told.contains(&V::Close), "{told:?}");
+    assert!(matches!(h.state().dialog, Some(Dialog::Unsaved(Next::Quit))));
+    // with nothing to save it closes
+    let mut h = start();
+    let told = close(&mut h);
+    assert!(told.contains(&V::Close) && h.state().dialog.is_none(), "{told:?}");
+}

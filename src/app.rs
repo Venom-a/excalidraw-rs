@@ -1850,12 +1850,7 @@ impl eframe::App for App {
         if let Some(u) = &mut self.updates {
             u.update(ctx, !self.prefs.no_update_check);
         }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        crate::ui::apply_theme(&ctx, self.prefs.dark);
-
+        // here, as it's all that runs while the window is covered or minimised, which would close then
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if self.files.take().is_some() {
@@ -1863,9 +1858,20 @@ impl eframe::App for App {
                 self.after_save = None;
             }
             if self.asking.is_none() {
-                self.leave(&ctx, Next::Quit);
+                self.leave(ctx, Next::Quit);
+                if self.dialog.is_some() {
+                    // it asks something
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                }
             }
         }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        crate::ui::apply_theme(&ctx, self.prefs.dark);
+
         if self.presented().is_none() && self.dialog.is_none() && self.files.is_none() {
             self.keyboard(&ctx);
             if !ctx.input(|i| i.modifiers.command) {
