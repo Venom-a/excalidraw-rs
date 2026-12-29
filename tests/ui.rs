@@ -23,12 +23,22 @@ fn start_with(dir: Option<PathBuf>, open: Option<PathBuf>) -> H {
     h
 }
 
+/// Draws nothing.
+struct Blank;
+impl egui_kittest::TestRenderer for Blank {
+    fn handle_delta(&mut self, delta: &mut egui::TexturesDelta) {
+        delta.clear();
+    }
+    fn render(&mut self, ctx: &egui::Context, _: &egui::FullOutput) -> Result<image::RgbaImage, String> {
+        let size = ctx.content_rect().size() * ctx.pixels_per_point();
+        Ok(image::RgbaImage::from_pixel(size.x as u32, size.y as u32, image::Rgba([255; 4])))
+    }
+}
+
 fn start_at_home(dir: Option<PathBuf>, open: Option<PathBuf>) -> H {
-    let mut h = Harness::builder()
-        .with_size(vec2(1440.0, 800.0))
-        .with_max_steps(30)
-        .with_step_dt(1.0 / 60.0)
-        .wgpu()
+    let b = Harness::builder().with_size(vec2(1440.0, 800.0)).with_max_steps(30).with_step_dt(1.0 / 60.0);
+    let b = if std::env::var_os("NO_PICTURES").is_some() { b.renderer(Blank) } else { b.wgpu() };
+    let mut h = b
         .build_eframe(|cc| {
             let mut app = App::new(&cc.egui_ctx, dir, open);
             app.file_dialogs = false;
