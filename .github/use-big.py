@@ -1,7 +1,7 @@
 # draws in the installed app as an AI app does, for some minutes, and saves and exports what's drawn
 import base64, json, os, subprocess, sys, time
-APP = '/Applications/Excalidraw RS.app'; EXE = APP + '/Contents/MacOS/excalidraw-rs'; OUT = os.path.abspath('logs'); os.makedirs(OUT, exist_ok=True)
-subprocess.run(['open', APP], check=True); time.sleep(8)
+APP = '/Applications/Excalidraw RS.app'; EXE = os.environ.get('EXE') or APP + '/Contents/MacOS/excalidraw-rs'; OUT = os.path.abspath('logs'); os.makedirs(OUT, exist_ok=True)
+subprocess.run(['open', APP], check=True) if os.path.exists(APP) else subprocess.Popen([EXE]); time.sleep(8)
 p = subprocess.Popen([EXE, '--mcp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding='utf8'); n = 0
 def ask(method, params):
     global n; n += 1
@@ -15,9 +15,9 @@ ask('initialize', dict(protocolVersion='2025-06-18', capabilities={}, clientInfo
 def app(): return subprocess.run(['pgrep', '-f', 'MacOS/excalidraw-rs$'], capture_output=True, text=True).stdout.split()
 def shot(name): subprocess.run(['screencapture', '-x', f'{OUT}/{name}.png'], timeout=30)
 pid = app(); print('app', pid, flush=True); assert pid
-many = int(sys.argv[1]); els = []
+many = int(sys.argv[1]); MIXED = len(sys.argv) > 2; els = []
 for i in range(many):
-    els.append(dict(type=['rectangle', 'ellipse', 'diamond'][i % 3], id=f'e{i}', x=i % 60 * 130, y=i // 60 * 110, width=100, height=80, backgroundColor='#a5d8ff', fillStyle='hachure',
+    els.append(dict(type=['rectangle', 'ellipse', 'diamond'][i % 3], id=f'e{i}', x=i % 60 * 130, y=i // 60 * 110, width=10 + i * 37 % 400 if MIXED else 100, height=10 + i * 53 % 300 if MIXED else 80, backgroundColor='#a5d8ff', fillStyle='hachure',
         strokeColor='#1e1e1e', strokeWidth=2, strokeStyle='solid', roughness=1, opacity=100, angle=0, seed=i + 1, version=1, versionNonce=1, isDeleted=False, groupIds=[], frameId=None,
         roundness=None, boundElements=[], updated=1, link=None, locked=False))
 f = f'{OUT}/big.excalidraw'; json.dump(dict(type='excalidraw', version=2, source='test', elements=els, appState={}, files={}), open(f, 'w'))

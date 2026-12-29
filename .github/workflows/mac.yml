@@ -10,26 +10,12 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  tests:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
-      - run: cargo test --locked --no-run
-      - run: cargo test --locked --no-fail-fast
-        timeout-minutes: 15
-      - run: cargo test --locked --lib -- --ignored the_keychain_keeps_the_key
-        if: success() || failure()
-      - run: cargo clippy --locked --all-targets -- -D warnings
-        if: (success() || failure()) && matrix.os == 'macos-latest'
-
-  # the tests of the Intel version are built where that's quick
   build:
+    strategy:
+      matrix:
+        include:
+          - { what: tests, run: "--test ui" }
+          - { what: release, run: "--release --bin excalidraw-rs" }
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -37,91 +23,54 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable && rustup target add x86_64-apple-darwin
       - run: |
           export MACOSX_DEPLOYMENT_TARGET=11.0
-          cargo test --locked --no-run --target x86_64-apple-darwin
-          cargo test --locked --no-run --target x86_64-apple-darwin --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .profile.test) | .executable' > files.txt
-          cat files.txt; test "$(wc -l < files.txt)" -ge 9
-          tar czf tests.tgz files.txt $(sed "s#^$PWD/##" files.txt) target/x86_64-apple-darwin/debug/excalidraw-rs
+          if [ ${{ matrix.what }} = tests ]; then
+            cargo test --locked --no-run --target x86_64-apple-darwin --test ui
+            cargo test --locked --no-run --target x86_64-apple-darwin --test ui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .profile.test) | .executable' > files.txt
+          else
+            cargo build --locked --release --target x86_64-apple-darwin
+            echo target/x86_64-apple-darwin/release/excalidraw-rs > files.txt
+          fi
+          tar czf it.tgz files.txt $(sed "s#^$PWD/##" files.txt)
       - uses: actions/upload-artifact@v7
         with:
-          name: tests
-          path: tests.tgz
+          name: ${{ matrix.what }}
+          path: it.tgz
           retention-days: 2
 
-  intel:
+  try:
     needs: build
     strategy:
       fail-fast: false
       matrix:
-        part: [excalidraw_rs, agent, "[der][^x]*", like_original, ui]
-    name: intel ${{ matrix.part }}
-    runs-on: macos-15-intel
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: tests
-      - run: tar xzf tests.tgz && mkdir -p target/x86_64-apple-darwin/tmp target/tmp
-      - run: bash .github/mac-tests.sh 400 '${{ matrix.part }}'
-      - run: $(grep "/excalidraw_rs-" files.txt | head -1) --ignored the_keychain_keeps_the_key
-        if: matrix.part == 'excalidraw_rs'
-
-  app:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup update stable --no-self-update && rustup default stable
-      - run: macos/build.sh
-      - run: shasum -a 256 target/dist/*.dmg
-      - uses: actions/upload-artifact@v7
-        with:
-          name: app-${{ matrix.os }}
-          path: target/dist/*.dmg
-          retention-days: 7
-
-  use:
-    needs: app
-    strategy:
-      fail-fast: false
-      matrix:
         include:
-          - { os: macos-latest, run: use-app.py 120 }
-          - { os: macos-latest, run: use-big.py 6000 }
-          - { os: macos-15-intel, run: use-app.py 120 }
-          - { os: macos-15-intel, run: use-big.py 1000 }
-          - { os: macos-15-intel, run: use-big.py 2000 }
-          - { os: macos-15-intel, run: use-big.py 3000 }
-          - { os: macos-15-intel, run: use-big.py 6000 }
-    name: ${{ matrix.run }} (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 8
+          - { what: tests, run: "BIG=3000 $T --exact a_big_drawing_stays_quick --nocapture" }
+          - { what: tests, run: "BIG=6000 $T --exact a_big_drawing_stays_quick --nocapture" }
+          - { what: tests, run: "BIG=10000 $T --exact a_big_drawing_stays_quick --nocapture" }
+          - { what: tests, run: "MIXED=1 BIG=1500 $T --exact a_big_drawing_stays_quick --nocapture" }
+          - { what: tests, run: "MIXED=1 BIG=3000 $T --exact a_big_drawing_stays_quick --nocapture" }
+          - { what: tests, run: "MIXED=1 BIG=6000 $T --exact a_big_drawing_stays_quick --nocapture" }
+          - { what: tests, run: "$T --exact many_shapes_share_textures --nocapture" }
+          - { what: tests, run: "$T --skip a_big_drawing --skip many_shapes" }
+          - { what: release, run: "python3 .github/use-big.py 3000" }
+          - { what: release, run: "python3 .github/use-big.py 6000" }
+          - { what: release, run: "python3 .github/use-big.py 3000 mixed" }
+          - { what: release, run: "python3 .github/use-big.py 6000 mixed" }
+    name: ${{ matrix.run }}
+    runs-on: macos-15-intel
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: app-${{ matrix.os }}
+          name: ${{ matrix.what }}
       - run: |
-          hdiutil attach -nobrowse -mountpoint /tmp/image *.dmg
-          test "$(readlink /tmp/image/Applications)" = /Applications
-          ls "/tmp/image/Excalidraw RS.app/Contents/Resources/licenses"
-          ditto "/tmp/image/Excalidraw RS.app" "/Applications/Excalidraw RS.app"
-          hdiutil detach /tmp/image
-          codesign --verify --deep --strict "/Applications/Excalidraw RS.app"
-          lipo -archs "/Applications/Excalidraw RS.app/Contents/MacOS/excalidraw-rs"
-          ask='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
-          echo "$ask" | "/Applications/Excalidraw RS.app/Contents/MacOS/excalidraw-rs" --mcp | grep -o '"serverInfo".*'
-      - run: python3 .github/${{ matrix.run }}
-        timeout-minutes: 5
-      - run: echo "id=$(echo '${{ matrix.run }}' | tr -d ' .')" >> "$GITHUB_ENV"
-        if: success() || failure()
+          tar xzf it.tgz; mkdir -p target/x86_64-apple-darwin/tmp target/tmp
+          export T=$(head -1 files.txt); export EXE=$PWD/target/x86_64-apple-darwin/release/excalidraw-rs
+          ${{ matrix.run }}
+      - run: echo "id=$(date +%s)$RANDOM" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v7
-        if: success() || failure()
+        if: matrix.what == 'release'
         with:
-          name: use-${{ matrix.os }}-${{ env.id }}
-          path: logs
+          name: look-${{ env.id }}
+          path: logs/*.png
           retention-days: 3

@@ -1,7 +1,7 @@
 # draws in the installed app as an AI app does, for some minutes, and saves and exports what's drawn
 import base64, json, os, subprocess, sys, time
-APP = '/Applications/Excalidraw RS.app'; EXE = APP + '/Contents/MacOS/excalidraw-rs'; OUT = os.path.abspath('logs'); os.makedirs(OUT, exist_ok=True)
-subprocess.run(['open', APP], check=True); time.sleep(8)
+APP = '/Applications/Excalidraw RS.app'; EXE = os.environ.get('EXE') or APP + '/Contents/MacOS/excalidraw-rs'; OUT = os.path.abspath('logs'); os.makedirs(OUT, exist_ok=True)
+subprocess.run(['open', APP], check=True) if os.path.exists(APP) else subprocess.Popen([EXE]); time.sleep(8)
 p = subprocess.Popen([EXE, '--mcp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding='utf8'); n = 0
 def ask(method, params):
     global n; n += 1
