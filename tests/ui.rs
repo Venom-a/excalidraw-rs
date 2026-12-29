@@ -1693,7 +1693,8 @@ fn an_svg_has_the_size_thats_chosen() {
 fn a_big_drawing_stays_quick() {
     let mut scene = Scene::default();
     let ed = excalidraw_rs::editor::Editor::default();
-    for i in 0..3000 {
+    let many = std::env::var("BIG").map_or(3000, |n| n.parse().unwrap());
+    for i in 0..many {
         let mut e = ed.new_element(
             [Kind::Rectangle, Kind::Ellipse, Kind::Diamond][i % 3].clone(),
             [(i % 60) as f64 * 130.0, (i / 60) as f64 * 110.0],
@@ -1707,6 +1708,15 @@ fn a_big_drawing_stays_quick() {
     std::fs::write(&file, scene.to_file()).unwrap();
     let mut h = start_with(None, Some(file.clone()));
     std::fs::remove_file(&file).unwrap();
+    h.run_steps(3);
+    let out = h.output();
+    let meshes = h.ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
+    let sizes: Vec<_> = meshes.iter().map(|m| match &m.primitive {
+        egui::epaint::Primitive::Mesh(m) => (m.vertices.len(), m.indices.len()),
+        _ => (0, 0),
+    }).collect();
+    println!("{} meshes, {} corners, {} indices, biggest {:?}", sizes.len(), sizes.iter().map(|s| s.0).sum::<usize>(),
+        sizes.iter().map(|s| s.1).sum::<usize>(), sizes.iter().max());
     shot(&mut h, "big");
     let t = std::time::Instant::now();
     for i in 0..20 {
