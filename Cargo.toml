@@ -19,7 +19,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 rand = "0.10.5"
 raw-window-handle = "0.6.2"
-resvg = { version = "0.51.0", default-features = false, features = ["system-fonts", "text"] }
+resvg = { version = "0.51.0", default-features = false, features = ["memmap-fonts", "system-fonts", "text"] }
 rfd = "0.18.0"
 rustybuzz = "0.20.1"
 serde = { version = "1.0.230", features = ["derive"] }
