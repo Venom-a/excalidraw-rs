@@ -419,10 +419,15 @@ pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(PathBuf::from)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn config_dir() -> Option<PathBuf> {
     let set = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|d| d.is_absolute());
     set.or_else(|| Some(std::env::home_dir()?.join(".config")))
+}
+
+#[cfg(target_os = "macos")]
+pub fn config_dir() -> Option<PathBuf> {
+    Some(std::env::home_dir()?.join("Library").join("Application Support"))
 }
 
 /// Makes a folder that other users can't look into. In Windows' AppData none can anyway.
@@ -730,7 +735,10 @@ impl App {
         if self.dialog.is_some() || self.is_asking() || self.quitting || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
-        let paths: Vec<_> = self.later_starts.iter().flat_map(|r| r.try_iter().flatten()).collect();
+        #[allow(unused_mut)]
+        let mut paths: Vec<_> = self.later_starts.iter().flat_map(|r| r.try_iter().flatten()).collect();
+        #[cfg(target_os = "macos")]
+        paths.extend(crate::delegate::opened());
         for p in paths {
             self.open_path(ctx, &p);
         }
@@ -936,7 +944,8 @@ impl App {
             // the window goes on by itself behind it
             return self.answered(ctx, ask, run());
         }
-        // Linux would take a window that waits for one that hangs, and could end it
+        // Linux would take a window that waits for one that hangs, and could end it. A Mac's library
+        // for windows does so, once anything happens to this one meanwhile
         let (send, receive) = channel();
         self.wait_for_dialog(ask, Instant::now(), receive);
         let ctx = ctx.clone();
@@ -959,7 +968,7 @@ impl App {
     }
 
     pub fn wait_for_dialog(&mut self, ask: Ask, since: Instant, answer: Receiver<Vec<PathBuf>>) {
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         crate::files::failure::take();
         self.asking = Some(Asking { ask, since, answer, left: false });
     }
@@ -986,7 +995,7 @@ impl App {
         // or without having gone to it
         #[allow(unused_mut)]
         let mut failed = waited < Duration::from_millis(300) || !a.left;
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         {
             failed |= crate::files::failure::take();
         }
@@ -1802,16 +1811,16 @@ impl eframe::App for App {
     /// While a file dialog is open, it has the user's attention.
     fn raw_input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
         let moves = std::mem::take(&mut self.window_moves);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         crate::alt::hear_press(ctx, input);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         if self.own_title_bar {
             crate::window::take_edges(ctx, input);
             if moves {
                 crate::window::let_go(ctx, input);
             }
         }
-        #[cfg(windows)]
+        #[cfg(not(target_os = "linux"))]
         let _ = (ctx, moves);
         if let Some(a) = &mut self.asking {
             a.left |= input.events.contains(&egui::Event::WindowFocused(false));
@@ -1903,11 +1912,11 @@ impl eframe::App for App {
             crate::window::stay_awake(full);
             ctx.request_repaint();
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         if self.own_title_bar && !presenting {
             crate::window::show_edges(&ctx);
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         crate::alt::claim(self.focused && ctx.pointer_hover_pos().is_some_and(|p| p.y > crate::ui::TOP));
 
         // whatever changed since the last quiet moment is one step to undo
@@ -1933,7 +1942,7 @@ impl eframe::App for App {
         }
     }
 
-    fn on_exit(&mut self, #[cfg(not(windows))] _: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self, #[cfg(target_os = "linux")] _: Option<&eframe::glow::Context>) {
         self.link = None;
         // whoever starts it from here on, as an update does, gets a window of their own
         self.later_starts = None;

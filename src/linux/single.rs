@@ -35,7 +35,7 @@ pub fn is_first(data_dir: Option<&Path>, drawings: &[PathBuf]) -> bool {
     while since.elapsed() < PATIENCE {
         match lock.try_lock() {
             Ok(()) => {
-                // kept for as long as the program runs; Linux lets go of it then, also after a crash
+                // kept for as long as the program runs; the system lets go of it then, also after a crash
                 std::mem::forget(lock);
                 return true;
             }

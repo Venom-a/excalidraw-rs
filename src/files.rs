@@ -277,7 +277,7 @@ impl App {
 }
 
 /// Hears when nothing could show a file window: the crate for them only logs that.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub mod failure {
     use std::sync::atomic::{AtomicBool, Ordering};
 

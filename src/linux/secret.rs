@@ -1,19 +1,23 @@
 //! Secrets that only this user can read back, on this computer: encrypted with a key that
-//! the desktop's keyring keeps.
+//! the desktop's keyring keeps, or a Mac's keychain.
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use secret_service::EncryptionType;
-use secret_service::blocking::SecretService;
-use std::collections::HashMap;
 use std::sync::Mutex;
 
 type Key = [u8; 32];
 
+static KNOWN: Mutex<Option<Key>> = Mutex::new(None);
+
+/// Has tests go without the keychain, which would ask the user about each new build of them.
+#[cfg(target_os = "macos")]
+pub fn without_keychain() {
+    KNOWN.lock().expect("not poisoned").get_or_insert_with(rand::random);
+}
+
 /// The key in the keyring. `make` puts one there if there's none yet.
 fn key(make: bool) -> Option<Key> {
-    static KNOWN: Mutex<Option<Key>> = Mutex::new(None);
     let mut known = KNOWN.lock().ok()?;
     if known.is_none() {
         *known = ask_keyring(make).ok().flatten();
@@ -21,7 +25,31 @@ fn key(make: bool) -> Option<Key> {
     *known
 }
 
+#[cfg(target_os = "macos")]
+fn ask_keyring(make: bool) -> Result<Option<Key>, security_framework::base::Error> {
+    ask_keychain("Excalidraw RS", make)
+}
+
+#[cfg(target_os = "macos")]
+fn ask_keychain(name: &str, make: bool) -> Result<Option<Key>, security_framework::base::Error> {
+    use security_framework::passwords::{get_generic_password, set_generic_password};
+    const NOT_FOUND: i32 = -25300;
+    match get_generic_password(name, "saved keys") {
+        Ok(k) => Ok(k.try_into().ok()),
+        // not when the user said no: what's encrypted with the old one would be lost
+        Err(e) if make && e.code() == NOT_FOUND => {
+            let new: Key = rand::random();
+            set_generic_password(name, "saved keys", &new)?;
+            Ok(Some(new))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn ask_keyring(make: bool) -> Result<Option<Key>, secret_service::Error> {
+    use secret_service::{EncryptionType, blocking::SecretService};
+    use std::collections::HashMap;
     let about = HashMap::from([("application", "excalidraw-rs"), ("use", "saved keys")]);
     let service = SecretService::connect(EncryptionType::Dh)?;
     let found = service.search_items(about.clone())?;
@@ -71,6 +99,21 @@ pub fn lock(s: &str) -> Option<String> {
 
 pub fn unlock(s: &str) -> Option<String> {
     decrypt(&key(false)?, s)
+}
+
+/// Uses the real one, under another name. Only when asked to.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn the_keychain_keeps_the_key() {
+    let name = "Excalidraw RS test";
+    let _ = security_framework::passwords::delete_generic_password(name, "saved keys");
+    assert!(ask_keychain(name, false).is_err());
+    let key = ask_keychain(name, true).unwrap();
+    assert!(key.is_some());
+    assert_eq!(ask_keychain(name, false).unwrap(), key);
+    assert_eq!(ask_keychain(name, true).unwrap(), key);
+    security_framework::passwords::delete_generic_password(name, "saved keys").unwrap();
 }
 
 #[test]

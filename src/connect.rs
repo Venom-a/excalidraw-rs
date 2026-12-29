@@ -88,6 +88,10 @@ impl Places {
         {
             own.extend(std::env::split_paths(&path).flat_map(|d| CLAUDE.map(|c| d.join(c))));
         }
+        if self.real && cfg!(target_os = "macos") {
+            // what's started from the Dock doesn't get the terminal's
+            own.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(|d| Path::new(d).join(CLAUDE[0])));
+        }
         own.push(self.home.join(".local").join("bin").join(CLAUDE[0]));
         if let Some(p) = own.into_iter().find(|p| p.is_absolute() && p.is_file()) {
             return Some(p);
@@ -100,7 +104,9 @@ impl Places {
         // a folder for each version, with the program in it or one further down
         let versions: Vec<PathBuf> = dirs.iter().flat_map(|d| children(&d.join("claude-code"))).collect();
         let deeper = versions.iter().flat_map(|v| children(v)).collect::<Vec<_>>();
-        let programs = versions.iter().chain(&deeper).map(|d| d.join(CLAUDE[0]));
+        // on a Mac it's in an app
+        let inside = |d: &PathBuf| [d.join(CLAUDE[0]), d.join("Contents").join("MacOS").join(CLAUDE[0])];
+        let programs = versions.iter().chain(&deeper).flat_map(inside);
         let dated = programs.filter_map(|p| Some((p.metadata().ok().filter(|m| m.is_file())?.modified().ok()?, p)));
         dated.max_by_key(|(t, _): &(SystemTime, PathBuf)| *t).map(|p| p.1)
     }
@@ -136,7 +142,15 @@ fn children(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Whether there's an app for links of this kind.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn opens(scheme: &str) -> bool {
+    use objc2_foundation::{NSString, NSURL};
+    let link = NSURL::URLWithString(&NSString::from_str(&format!("{scheme}://")));
+    link.is_some_and(|l| objc2_app_kit::NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&l).is_some())
+}
+
+/// Whether there's an app for links of this kind.
+#[cfg(target_os = "linux")]
 fn opens(scheme: &str) -> bool {
     let mut ask = Command::new("xdg-mime");
     ask.args(["query", "default", &format!("x-scheme-handler/{scheme}")]).stdin(Stdio::null()).stderr(Stdio::null());
@@ -308,7 +322,11 @@ pub fn extension(program: &Path) -> Vec<u8> {
             "mcp_config": { "command": program, "args": ["--mcp"] },
         },
         "tools": tools,
-        "compatibility": { "platforms": [if cfg!(windows) { "win32" } else { "linux" }] },
+        "compatibility": { "platforms": [match std::env::consts::OS {
+            "windows" => "win32",
+            "macos" => "darwin",
+            _ => "linux",
+        }] },
     });
     let manifest = serde_json::to_string_pretty(&manifest).expect("plain data");
     // there has to be a program in it, though it's the installed one that's started
@@ -539,6 +557,8 @@ mod tests {
         put(places.roaming.join("Claude/claude-code/1.0").join(CLAUDE[0]));
         let new = put(places.local.join("Claude-Data/claude_x/claude-code/2.0/abc").join(CLAUDE[0]));
         assert_eq!(places.claude_code(), Some(new));
+        let app = put(places.roaming.join("Claude/claude-code/3.0/claude.app/Contents/MacOS").join(CLAUDE[0]));
+        assert_eq!(places.claude_code(), Some(app));
         let installed = put(places.home.join(".local/bin").join(CLAUDE[0]));
         assert_eq!(places.claude_code(), Some(installed));
         std::fs::remove_dir_all(&dir).unwrap();
