@@ -7,81 +7,21 @@ permissions:
   contents: read
   actions: read
 
-env:
-  CARGO_TERM_COLOR: never
-
 jobs:
-  # the very files for the release
-  use:
+  one:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-latest, sha: be7a2124cb6c8ced0a4bdf9bdbe2a1cecefba58458faf7477f97d827838eed0a }
-          - { os: macos-15-intel, sha: a7cde2ca1443c83f2049c1e20244842c4051e8e839592590dccca0aaa75d34b1 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: app-${{ matrix.os }}
-          run-id: 52433154448
-          github-token: ${{ github.token }}
-      - run: |
-          echo "${{ matrix.sha }}  $(ls *.dmg)" | shasum -a 256 -c
-          hdiutil attach -nobrowse -mountpoint /tmp/image *.dmg
-          ditto "/tmp/image/Excalidraw RS.app" "/Applications/Excalidraw RS.app"
-          hdiutil detach /tmp/image
-      - run: python3 .github/use-app.py 180
-        timeout-minutes: 6
-      - uses: actions/upload-artifact@v7
-        if: success() || failure()
-        with:
-          name: use-${{ matrix.os }}
-          path: logs
-          retention-days: 3
-
-  build:
-    runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup update stable --no-self-update && rustup default stable && rustup target add x86_64-apple-darwin
-      - run: |
-          export MACOSX_DEPLOYMENT_TARGET=11.0
-          cargo test --locked --no-run --target x86_64-apple-darwin --test ui
-          cargo test --locked --no-run --target x86_64-apple-darwin --test ui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .profile.test) | .executable' > files.txt
-          tar czf tests.tgz files.txt $(sed "s#^$PWD/##" files.txt)
-      - uses: actions/upload-artifact@v7
-        with:
-          name: tests
-          path: tests.tgz
-          retention-days: 2
-
-  intel:
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: no pictures, run: "NO_PICTURES=1 bash .github/mac-tests.sh 300 ui" }
-          - { name: one by one 1, run: "bash .github/one-by-one.sh 0 3" }
-          - { name: one by one 2, run: "bash .github/one-by-one.sh 1 3" }
-          - { name: one by one 3, run: "bash .github/one-by-one.sh 2 3" }
-    name: intel ${{ matrix.name }}
+        test: [a_big_drawing_stays_quick, a_click_points_or_goes_on, a_description_becomes_a_diagram, a_hidden_window_asks_before_it_closes, a_new_tab_keeps_the_tool, a_table_becomes_a_chart, ai_apps_can_be_set_up_and_kept_out, an_svg_has_the_size_thats_chosen, closing_the_last_tab_goes_home, ctrl_comma_opens_the_preferences, drawings_are_open_in_tabs, everything_is_in_the_command_palette, export_and_other_dialogs, flowcharts_grow_with_the_arrow_keys, frames_have_a_thin_grey_line, held_keys_count_without_moving_the_mouse, home_shows_recent_drawings, library_files_are_opened_and_saved, lines_stay_in_diamonds, lines_stay_in_rectangles, only_the_buttons_turn_texts, panels_change_properties, pictures_can_be_dropped_on_the_home_page, public_libraries_are_browsed, shapes_an_arrow_attaches_to_are_highlighted, shortcuts_can_be_changed, slides_are_listed_and_put_in_order, spaces_show_as_soon_as_they_are_typed, tab_changes_the_type_of_a_shape, texts_and_frames_are_found, texts_can_have_the_computers_fonts, the_bucket_fills_what_lines_enclose, the_dots_of_a_text_are_on_its_outline, the_file_window_saves, the_laser_leaves_nothing_behind, the_menu_of_the_selection_fits_in_every_language, the_minimap_is_hidden_at_each_start, the_selection_has_a_menu, the_toolbar_has_the_ticked_tools, trails_are_as_long_with_a_mouse_that_reports_often, w_wraps_and_unwraps, zen_mode_leaves_only_the_tools]
+    name: ${{ matrix.test }}
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: tests
+          run-id: 52450136203
+          github-token: ${{ github.token }}
       - run: tar xzf tests.tgz && mkdir -p target/x86_64-apple-darwin/tmp target/tmp
-      - run: ${{ matrix.run }}
-      - uses: actions/upload-artifact@v7
-        if: success() || failure()
-        with:
-          name: logs ${{ matrix.name }}
-          path: logs
-          retention-days: 3
+      - run: $(grep "/ui-" files.txt) --exact ${{ matrix.test }} --nocapture
