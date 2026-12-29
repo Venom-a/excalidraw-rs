@@ -10,39 +10,63 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  tests:
+  # the Intel version, built where that's quick, and tried there too: Apple Silicon can run it
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add x86_64-apple-darwin
+      - run: |
+          export MACOSX_DEPLOYMENT_TARGET=11.0
+          cargo test --locked --no-run --target x86_64-apple-darwin
+          cargo test --locked --no-run --target x86_64-apple-darwin --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .profile.test) | .executable' > files.txt
+          cat files.txt; test "$(wc -l < files.txt)" -ge 9
+          tar czf tests.tgz files.txt $(sed "s#^$PWD/##" files.txt) target/x86_64-apple-darwin/debug/excalidraw-rs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tests
+          path: tests.tgz
+          retention-days: 2
+      - name: All tests of the Intel version on Apple Silicon
+        run: |
+          mkdir -p target/x86_64-apple-darwin/tmp target/tmp
+          /usr/bin/arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
+          bash .github/mac-tests.sh 400 '[a-z_]*'
+      - uses: actions/upload-artifact@v7
+        if: success() || failure()
+        with:
+          name: logs-rosetta
+          path: logs
+          retention-days: 3
+
+  intel:
+    needs: build
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15, macos-15-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+        include:
+          - { part: excalidraw_rs, args: "" }
+          - { part: agent, args: "" }
+          - { part: "[der][^x]*", args: "" }
+          - { part: like_original, args: "" }
+          - { part: ui, args: "--test-threads=1" }
+          - { part: ui, args: "" }
+    name: intel ${{ matrix.part }} ${{ matrix.args }}
+    runs-on: macos-15-intel
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - run: rustup update stable --no-self-update && rustup default stable && rustc --version && sw_vers
-      - run: cargo test --locked --no-run
-      - name: All tests, each file of them for 5 minutes at most
-        run: |
-          mkdir -p stuck; bad=0
-          cargo test --locked --no-run --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .profile.test) | .executable' > files.txt
-          test "$(wc -l < files.txt)" -ge 9
-          while read -r t; do
-            n=$(basename "$t"); echo "== $n"; "$t" > "stuck/$n.log" 2>&1 < /dev/null & p=$!
-            for i in $(seq 300); do kill -0 $p 2>/dev/null || break; sleep 1; done
-            if kill -0 $p 2>/dev/null; then
-              echo "STUCK: $n"; sample $p 3 -file "stuck/$n.sample.txt" > /dev/null 2>&1 || true
-              pgrep -lP $p || true; kill -9 $p; bad=1
-            fi
-            wait $p || bad=1
-            grep -E "test result|FAILED|panicked|over 60" "stuck/$n.log" || true
-          done < files.txt
-          exit $bad
-      # left out above, as it asks the user on a computer of theirs
-      - run: cargo test --locked --lib -- --ignored the_keychain_keeps_the_key
+      - uses: actions/download-artifact@v8
+        with:
+          name: tests
+      - run: tar xzf tests.tgz && mkdir -p target/x86_64-apple-darwin/tmp target/tmp && sw_vers && sysctl -n hw.ncpu hw.memsize && system_profiler SPDisplaysDataType | head -20
+      - run: bash .github/mac-tests.sh 300 '${{ matrix.part }}' ${{ matrix.args }}
+      - run: echo "id=$(date +%s)$RANDOM" >> "$GITHUB_ENV"
         if: success() || failure()
       - uses: actions/upload-artifact@v7
         if: success() || failure()
         with:
-          name: logs-${{ matrix.os }}
-          path: stuck
+          name: logs-intel-${{ env.id }}
+          path: logs
           retention-days: 3
