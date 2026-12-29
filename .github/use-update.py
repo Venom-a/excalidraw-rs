@@ -22,25 +22,34 @@ JS = '''function run(a) {
   const seen = [];
   for (const e of p.windows[0].entireContents()) {
     const t = []; for (const k of ['title', 'description', 'value', 'name']) { try { const v = e[k](); if (v) t.push(String(v)); } catch (_) {} }
-    seen.push(t[0]); if (t.some(x => x === a[0])) { if (a[1]) { const [x, y] = e.position(), [w, h] = e.size(); return Math.round(x + w / 2) + ' ' + Math.round(y + h / 2); } e.actions.byName('AXPress').perform(); return 'pressed'; } }
+    seen.push([...new Set(t)].join(' / ')); if (t.some(x => a[1] ? x.includes(a[0]) : x === a[0])) { if (a[1]) { return 'found'; } e.actions.byName('AXPress').perform(); return 'pressed'; } }
   return 'none: ' + seen.filter(x => x).join(' | ');
 }'''
-def press(label, seconds=40):
+def press(label, seconds=40, only_look=False):
     end = time.time() + seconds
     while True:
-        r = out('osascript', '-l', 'JavaScript', '-e', JS, label)
-        if r == 'pressed': print('pressed', label, flush=True); return time.sleep(1.5)
+        r = out('osascript', '-l', 'JavaScript', '-e', JS, label, *['look'] * only_look)
+        if r in ('pressed', 'found'): print(r, label, flush=True); return time.sleep(1.5)
         if time.time() > end: shot('stuck'); sys.exit(f'no {label}: {r[:1500]}')
         time.sleep(1)
 print('before', version(), said(), 'Gatekeeper:', out('spctl', '--status'), flush=True); assert version() != '99.0.0'
-# as if a browser had downloaded it, and the user allowed it
-mark = f'00c3;{int(time.time()):x};Safari;'; print(out('xattr', '-r', '-w', 'com.apple.quarantine', mark, APP))
+def preferences(name):
+    r = out('osascript', '-e', 'tell application "System Events" to keystroke "," using command down'); print('keys:', r or 'fine'); time.sleep(2); press('Updates'); shot(name)
+def quit():
+    out('osascript', '-e', 'tell application "Excalidraw RS" to quit'); time.sleep(4); print('ended by itself:', not pids(), flush=True)
+# as if a browser had downloaded it and the user allowed it. Finder adds the 01 when the user moves it to Applications: without
+# that, macOS runs it from a place where nothing can change
+def mark(flags): print('mark', flags, out('xattr', '-r', '-w', 'com.apple.quarantine', f'{flags};{int(time.time()):x};Safari;', APP))
+def running(): return out('ps', '-o', 'comm=', '-p', pids()[0])
+mark('00c3'); out('open', APP); time.sleep(8); print('runs from', running(), flush=True); assert 'AppTranslocation' in running()
+preferences('0-not-moved'); press('Update'); press('Move it to the Applications folder', only_look=True); shot('0-says-so')
+assert '/file' not in fetched and version() != '99.0.0'; quit(); assert not pids()
+mark('01c3')
 drawing = os.path.expanduser('~/Documents/mine.excalidraw'); os.makedirs(os.path.dirname(drawing), exist_ok=True)
 json.dump(dict(type='excalidraw', version=2, elements=[]), open(drawing, 'w'))
-print(out('open', '-a', APP, drawing)); time.sleep(8); first = pids(); print('app', first, flush=True); shot('1-open'); assert len(first) == 1
-r = out('osascript', '-e', 'tell application "System Events" to keystroke "," using command down'); print('keys:', r or 'fine'); time.sleep(2); shot('2-preferences')
-press('Updates'); shot('3-updates')
-press('Update'); press('Restart now', 90) if len(sys.argv) < 2 else None
+print(out('open', '-a', APP, drawing)); time.sleep(8); first = pids(); print('app', first, running(), flush=True); shot('1-open'); assert len(first) == 1
+preferences('2-updates'); press('Update'); press('Restart now', 90, only_look=True); shot('3-ready')
+print('while the old one runs:', version(), [n for n in os.listdir('/Applications') if 'xcalidraw' in n]); press('Restart now')
 end = time.time() + 40
 while time.time() < end and (pids() == first or len(pids()) != 1): time.sleep(.5)
 time.sleep(6); shot('4-after'); now = pids()
@@ -52,4 +61,4 @@ title = out('osascript', '-e', 'tell application "System Events" to get name of 
 assert version() == said() == '99.0.0' and len(now) == 1 and now != first, 'not updated'
 assert 'mine' in title, 'the drawing is not open again'
 assert [n for n in os.listdir('/Applications') if 'xcalidraw' in n] == ['Excalidraw RS.app'], 'something is left'
-press_after = out('osascript', '-e', 'tell application "Excalidraw RS" to quit'); time.sleep(4); print('ended by itself:', not pids())
+preferences('5-new'); quit()
