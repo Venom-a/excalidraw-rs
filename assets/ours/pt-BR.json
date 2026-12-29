@@ -122,6 +122,7 @@
     "update_auto": "Procurar atualizações automaticamente",
     "update_about": "O aplicativo pergunta ao GitHub qual é a versão mais recente ao iniciar e uma vez por dia. Nada dos seus desenhos é enviado e nada é instalado sem a sua autorização.",
     "update_damaged": "O download estava corrompido. Tente novamente.",
+    "update_move": "O aplicativo não pode ser atualizado onde está. Mova-o para a pasta Aplicativos, abra-o por lá e tente novamente.",
     "cant_update": "Não foi possível instalar a atualização: {reason}",
     "keys_about": "Clique em um atalho para alterá-lo e pressione as novas teclas. Esc cancela e Backspace o deixa sem atalho.",
     "keys_reset_all": "Redefinir todos os atalhos",

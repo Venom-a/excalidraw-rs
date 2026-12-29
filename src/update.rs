@@ -28,6 +28,9 @@ pub enum Edition {
     Portable,
     /// Linux' single file.
     AppImage,
+    /// A Mac's app, which comes in a disk image.
+    #[cfg(target_os = "macos")]
+    Bundle,
 }
 
 /// The file that starts this app. It may not be the one that runs.
@@ -46,6 +49,10 @@ impl Edition {
         if crate::appimage::is_one(program) {
             return Edition::AppImage;
         }
+        #[cfg(target_os = "macos")]
+        if crate::bundle::of(program).is_some() {
+            return Edition::Bundle;
+        }
         let files = program.parent().and_then(|d| d.read_dir().ok()).into_iter().flatten().flatten();
         let names = files.map(|f| f.file_name().to_string_lossy().to_lowercase());
         let installed = names.into_iter().any(|n| n.starts_with("unins") && n.ends_with(".exe"));
@@ -57,6 +64,10 @@ impl Edition {
             Edition::Installed => "-setup.exe",
             Edition::Portable => "-portable.zip",
             Edition::AppImage => "-x86_64.AppImage",
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            Edition::Bundle => "-macos-arm64.dmg",
+            #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+            Edition::Bundle => "-macos-x86_64.dmg",
         }
     }
 }
@@ -134,13 +145,13 @@ fn read(v: &Value, edition: Edition, version: &str) -> Option<Release> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn sha256(data: &[u8]) -> Option<String> {
+pub fn sha256(data: &[u8]) -> Option<String> {
     let hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data);
     Some(hash.as_ref().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(windows)]
-pub(crate) fn sha256(data: &[u8]) -> Option<String> {
+pub fn sha256(data: &[u8]) -> Option<String> {
     use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
     let mut out = [0u8; 32];
     // SAFETY: both buffers are as long as said, and there's no key
@@ -175,11 +186,25 @@ fn folder() -> PathBuf {
     std::env::temp_dir().join("excalidraw-rs-update")
 }
 
+fn failed(e: std::io::Error) -> String {
+    fill_plain("app.cant_update", "The update couldn't be installed: {reason}", &[("reason", &e.to_string())])
+}
+
+/// Says so before anything is downloaded if this can't be replaced where it is.
+#[cfg(target_os = "macos")]
+fn check_place(program: &Path) -> Result<(), String> {
+    let Some(bundle) = crate::bundle::of(program) else { return Ok(()) };
+    crate::bundle::has_room(bundle).map_err(|e| match e.kind() {
+        std::io::ErrorKind::ReadOnlyFilesystem => {
+            let en = "The app can't be updated where it is. Move it to the Applications folder, open it there, and try again.";
+            plain("app.update_move", en).into()
+        }
+        _ => failed(e),
+    })
+}
+
 /// Gives what to start once the app is closed.
 fn prepare(edition: Edition, r: &Release, data: &[u8], program: &Path) -> Result<PathBuf, String> {
-    let failed = |e: std::io::Error| {
-        fill_plain("app.cant_update", "The update couldn't be installed: {reason}", &[("reason", &e.to_string())])
-    };
     match edition {
         Edition::Installed => {
             let file = folder().join(&r.name);
@@ -188,6 +213,8 @@ fn prepare(edition: Edition, r: &Release, data: &[u8], program: &Path) -> Result
         }
         Edition::Portable => unpack(data, program).map(|()| program.to_path_buf()).map_err(failed),
         Edition::AppImage => replace(data, program).map(|()| program.to_path_buf()).map_err(failed),
+        #[cfg(target_os = "macos")]
+        Edition::Bundle => crate::bundle::prepare(data, program).map(|()| program.to_path_buf()).map_err(failed),
     }
 }
 
@@ -296,14 +323,12 @@ pub struct Updates {
 impl Updates {
     /// For the program that's running.
     pub fn new() -> Option<Updates> {
-        // there are no releases for it
-        if cfg!(target_os = "macos") {
-            return None;
-        }
         // a copy that someone built themselves is theirs to replace
         #[cfg(target_os = "linux")]
         crate::appimage::file()?;
         let program = program().ok()?;
+        #[cfg(target_os = "macos")]
+        crate::bundle::clean_up(crate::bundle::of(&program)?);
         clean_up(&program);
         Some(Updates::of(program, SOURCE))
     }
@@ -334,7 +359,11 @@ impl Updates {
         let done = Arc::new(AtomicU64::new(0));
         let (source, edition, program) = (self.source.clone(), self.edition, self.program.clone());
         let (r, d) = (release.clone(), done.clone());
-        let file = aside(ctx, move || download(&source, &r, &d).and_then(|data| prepare(edition, &r, &data, &program)));
+        let file = aside(ctx, move || {
+            #[cfg(target_os = "macos")]
+            check_place(&program)?;
+            download(&source, &r, &d).and_then(|data| prepare(edition, &r, &data, &program))
+        });
         self.state = State::Downloading { release, done, file };
     }
 
@@ -368,6 +397,10 @@ impl Updates {
     /// Installs the update and starts the new version, now that the app closes.
     pub fn finish(&self) -> std::io::Result<()> {
         let State::Ready { start, .. } = &self.state else { return Ok(()) };
+        #[cfg(target_os = "macos")]
+        if self.edition == Edition::Bundle {
+            return crate::bundle::finish(start, std::process::id(), "/usr/bin/open").map(drop);
+        }
         let mut start = std::process::Command::new(start);
         if self.edition == Edition::Installed {
             // shows how far it is, and asks nothing
@@ -558,7 +591,12 @@ mod tests {
     #[test]
     #[ignore]
     fn the_real_release_is_found_and_whole() {
-        for edition in [Edition::Installed, Edition::Portable] {
+        for edition in [
+            Edition::Installed,
+            Edition::Portable,
+            #[cfg(target_os = "macos")]
+            Edition::Bundle,
+        ] {
             let r = find(SOURCE, edition, "0.9.9").unwrap().unwrap();
             println!("{r:?}");
             assert_eq!(download(SOURCE, &r, &AtomicU64::new(0)).unwrap().len() as u64, r.size);

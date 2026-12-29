@@ -122,6 +122,7 @@
     "update_auto": "Procurar atualizações automaticamente",
     "update_about": "A aplicação pergunta ao GitHub qual é a versão mais recente ao iniciar e uma vez por dia. Nada dos seus desenhos é enviado e nada é instalado sem a sua autorização.",
     "update_damaged": "A transferência estava danificada. Tente novamente.",
+    "update_move": "Não é possível atualizar a aplicação onde está. Mova-a para a pasta Aplicações, abra-a a partir daí e tente novamente.",
     "cant_update": "Não foi possível instalar a atualização: {reason}",
     "keys_about": "Clique num atalho para o alterar e prima as novas teclas. Esc cancela e Backspace deixa-o sem atalho.",
     "keys_reset_all": "Repor todos os atalhos",

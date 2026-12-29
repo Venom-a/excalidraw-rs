@@ -122,6 +122,7 @@
     "update_auto": "自動檢查更新",
     "update_about": "應用程式會在啟動時以及每天一次向 GitHub 查詢最新版本。不會傳送您繪圖中的任何內容，未經您同意也不會安裝任何內容。",
     "update_damaged": "下載的檔案已損毀。請重試。",
+    "update_move": "應用程式在目前的位置無法更新。請將它移到「應用程式」檔案夾，從那裡打開，然後再試一次。",
     "cant_update": "無法安裝更新：{reason}",
     "keys_about": "點擊要變更的快速鍵，然後按下新的按鍵。Esc 取消，Backspace 則清除該快速鍵。",
     "keys_reset_all": "重設所有快速鍵",

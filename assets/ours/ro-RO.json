@@ -122,6 +122,7 @@
     "update_auto": "Caută actualizări automat",
     "update_about": "Aplicația întreabă GitHub care este cea mai nouă versiune la pornire și o dată pe zi. Nimic din desenele tale nu este trimis și nimic nu este instalat fără acordul tău.",
     "update_damaged": "Fișierul descărcat era deteriorat. Încearcă din nou.",
+    "update_move": "Aplicația nu poate fi actualizată în locul în care se află. Mutați-o în dosarul Aplicații, deschideți-o de acolo și încercați din nou.",
     "cant_update": "Actualizarea nu a putut fi instalată: {reason}",
     "keys_about": "Faceți clic pe o comandă rapidă pentru a o schimba, apoi apăsați noile taste. Esc anulează, iar Backspace o lasă fără comandă rapidă.",
     "keys_reset_all": "Resetare toate comenzile rapide",

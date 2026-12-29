@@ -122,6 +122,7 @@
     "update_auto": "Bilatu eguneraketak automatikoki",
     "update_about": "GitHub-i bertsio berriena zein den galdetzen zaio aplikazioa abiaraztean eta egunean behin. Ez da zure marrazkietako ezer bidaltzen, eta ez da ezer instalatzen zuk onartu arte.",
     "update_damaged": "Deskarga hondatuta zegoen. Saiatu berriro.",
+    "update_move": "Aplikazioa ezin da eguneratu dagoen lekuan. Eraman Aplikazioak karpetara, ireki han eta saiatu berriro.",
     "cant_update": "Ezin izan da eguneraketa instalatu: {reason}",
     "keys_about": "Egin klik lasterbide batean aldatzeko, eta sakatu tekla berriak. Esc teklak bertan behera uzten du, eta Atzera teklak lasterbiderik gabe uzten du.",
     "keys_reset_all": "Berrezarri lasterbide guztiak",

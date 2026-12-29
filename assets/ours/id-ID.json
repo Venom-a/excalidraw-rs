@@ -122,6 +122,7 @@
     "update_auto": "Periksa pembaruan secara otomatis",
     "update_about": "Aplikasi menanyakan versi terbaru ke GitHub saat dimulai dan sekali sehari. Tidak ada isi gambar Anda yang dikirim, dan tidak ada yang dipasang sebelum Anda menyetujuinya.",
     "update_damaged": "Unduhan rusak. Coba lagi.",
+    "update_move": "Aplikasi tidak dapat diperbarui di tempatnya sekarang. Pindahkan ke folder Aplikasi, buka dari sana, lalu coba lagi.",
     "cant_update": "Pembaruan tidak dapat dipasang: {reason}",
     "keys_about": "Klik pintasan untuk mengubahnya, lalu tekan tombol yang baru. Esc membatalkan, dan Backspace membiarkannya tanpa pintasan.",
     "keys_reset_all": "Atur ulang semua pintasan",

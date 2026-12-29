@@ -122,6 +122,7 @@
     "update_auto": "Automatisch zoeken naar updates",
     "update_about": "De app vraagt GitHub bij het starten en één keer per dag naar de nieuwste versie. Er wordt niets uit je tekeningen verzonden en er wordt niets geïnstalleerd zonder jouw toestemming.",
     "update_damaged": "De download was beschadigd. Probeer het opnieuw.",
+    "update_move": "De app kan niet worden bijgewerkt waar die nu staat. Verplaats de app naar de map Programma's, open de app daar en probeer het opnieuw.",
     "cant_update": "De update kon niet worden geïnstalleerd: {reason}",
     "keys_about": "Klik op een sneltoets om die te wijzigen en druk dan op de nieuwe toetsen. Esc annuleert en Backspace verwijdert de sneltoets.",
     "keys_reset_all": "Alle sneltoetsen herstellen",

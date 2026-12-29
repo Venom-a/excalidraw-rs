@@ -24,7 +24,7 @@ From the [latest release](https://github.com/Venom-a/excalidraw-rs/releases/late
 The Windows and Linux files are for 64-bit PCs. The Windows files aren't signed, so Windows may warn about an unknown publisher the first time.
 Linux needs to be about as new as Ubuntu 22.04 or Debian 12, with FUSE.
 
-The app tells you when there's a newer version, and installs it when you say so. On a Mac it doesn't yet.
+The app tells you when there's a newer version, and installs it when you say so.
 
 The Mac version is new and needs macOS 11 or later. It isn't signed with Apple, so it won't open the first time: try once, then
 go to System Settings > Privacy & Security and click **Open Anyway**.

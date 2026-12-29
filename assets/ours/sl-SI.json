@@ -122,6 +122,7 @@
     "update_auto": "Samodejno preverjaj posodobitve",
     "update_about": "Aplikacija ob zagonu in enkrat na dan vpraša GitHub po najnovejši različici. Iz vaših risb se nič ne pošlje in brez vašega soglasja se nič ne namesti.",
     "update_damaged": "Prenesena datoteka je bila poškodovana. Poskusite znova.",
+    "update_move": "Aplikacije na trenutnem mestu ni mogoče posodobiti. Premaknite jo v mapo Programi, odprite jo tam in poskusite znova.",
     "cant_update": "Posodobitve ni bilo mogoče namestiti: {reason}",
     "keys_about": "Kliknite bližnjico, ki jo želite spremeniti, nato pritisnite nove tipke. Esc prekliče, Backspace pa bližnjico odstrani.",
     "keys_reset_all": "Ponastavi vse bližnjice",

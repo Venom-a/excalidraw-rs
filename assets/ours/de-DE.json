@@ -122,6 +122,7 @@
     "update_auto": "Automatisch nach Updates suchen",
     "update_about": "Dabei wird GitHub beim Start der App und einmal am Tag nach der neuesten Version gefragt. Von deinen Zeichnungen wird nichts gesendet, und ohne deine Zustimmung wird nichts installiert.",
     "update_damaged": "Der Download war beschädigt. Versuche es erneut.",
+    "update_move": "Die App kann an ihrem jetzigen Ort nicht aktualisiert werden. Bewege sie in den Ordner „Programme“, öffne sie dort und versuche es erneut.",
     "cant_update": "Das Update konnte nicht installiert werden: {reason}",
     "keys_about": "Klicke auf ein Tastenkürzel, um es zu ändern, und drücke dann die neuen Tasten. Esc bricht ab, die Rücktaste entfernt das Kürzel.",
     "keys_reset_all": "Alle Tastenkürzel zurücksetzen",

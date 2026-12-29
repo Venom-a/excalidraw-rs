@@ -122,6 +122,7 @@
     "update_auto": "Güncellemeleri otomatik olarak denetle",
     "update_about": "Uygulama açılırken ve günde bir kez GitHub'a en yeni sürümü sorar. Çizimlerinizden hiçbir şey gönderilmez ve siz onaylamadan hiçbir şey kurulmaz.",
     "update_damaged": "İndirilen dosya bozuktu. Yeniden deneyin.",
+    "update_move": "Uygulama bulunduğu yerde güncellenemiyor. Uygulamalar klasörüne taşıyın, oradan açın ve yeniden deneyin.",
     "cant_update": "Güncelleme kurulamadı: {reason}",
     "keys_about": "Değiştirmek için bir kısayola tıklayın, ardından yeni tuşlara basın. Esc iptal eder, Backspace kısayolu kaldırır.",
     "keys_reset_all": "Tüm kısayolları sıfırla",

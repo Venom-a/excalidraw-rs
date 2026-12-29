@@ -122,6 +122,7 @@
     "update_auto": "Cerca aggiornamenti automaticamente",
     "update_about": "L'app chiede a GitHub qual è la versione più recente all'avvio e una volta al giorno. Nulla dei tuoi disegni viene inviato e nulla viene installato senza il tuo consenso.",
     "update_damaged": "Il download era danneggiato. Riprova.",
+    "update_move": "L'app non può essere aggiornata dove si trova. Spostala nella cartella Applicazioni, aprila da lì e riprova.",
     "cant_update": "Impossibile installare l'aggiornamento: {reason}",
     "keys_about": "Fai clic su una scorciatoia per cambiarla, poi premi i nuovi tasti. Esc annulla e Backspace la lascia senza scorciatoia.",
     "keys_reset_all": "Ripristina tutte le scorciatoie",

@@ -122,6 +122,7 @@
     "update_auto": "Sjå etter oppdateringar automatisk",
     "update_about": "Appen spør GitHub om den nyaste versjonen når han startar, og éin gong om dagen. Ingenting frå teikningane dine blir sendt, og ingenting blir installert før du seier ja.",
     "update_damaged": "Nedlastinga var skadd. Prøv igjen.",
+    "update_move": "Appen kan ikkje oppdaterast der han er. Flytt han til Program-mappa, opne han der, og prøv igjen.",
     "cant_update": "Oppdateringa kunne ikkje installerast: {reason}",
     "keys_about": "Klikk på ein snarveg for å endre han, og trykk så dei nye tastane. Esc avbryt, og Tilbaketasten fjernar snarvegen.",
     "keys_reset_all": "Tilbakestill alle snarvegar",

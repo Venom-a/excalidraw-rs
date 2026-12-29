@@ -122,6 +122,7 @@
     "update_auto": "Frissítések automatikus keresése",
     "update_about": "Az alkalmazás indításkor és naponta egyszer megkérdezi a GitHubtól, melyik a legújabb verzió. A rajzaidból semmit sem küld el, és a beleegyezésed nélkül semmit sem telepít.",
     "update_damaged": "A letöltött fájl sérült volt. Próbáld újra.",
+    "update_move": "Az alkalmazás a jelenlegi helyén nem frissíthető. Helyezze át az Alkalmazások mappába, nyissa meg onnan, és próbálja újra.",
     "cant_update": "A frissítést nem sikerült telepíteni: {reason}",
     "keys_about": "Kattints egy gyorsbillentyűre a módosításához, majd nyomd le az új billentyűket. Az Esc megszakítja, a Backspace gyorsbillentyű nélkül hagyja.",
     "keys_reset_all": "Összes gyorsbillentyű visszaállítása",

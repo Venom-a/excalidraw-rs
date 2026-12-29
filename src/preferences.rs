@@ -254,7 +254,7 @@ impl App {
             }
         }
         if self.updates.is_none() && !cfg!(windows) {
-            // only the AppImage can update itself there
+            // a copy that someone built themselves
             if ui.button(t("app.update_page", "Download page")).on_hover_text(PAGE).clicked() {
                 self.open_page(PAGE);
             }

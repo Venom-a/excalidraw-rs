@@ -122,6 +122,7 @@
     "update_auto": "Check for updates automatically",
     "update_about": "This asks GitHub for the newest version when the app starts, and once a day. Nothing from your drawings is sent, and nothing is installed until you say so.",
     "update_damaged": "The download was damaged. Try again.",
+    "update_move": "The app can't be updated where it is. Move it to the Applications folder, open it there, and try again.",
     "cant_update": "The update couldn't be installed: {reason}",
     "keys_about": "Click a shortcut to change it, then press the new keys. Esc cancels, and Backspace leaves it without a shortcut.",
     "keys_reset_all": "Reset all shortcuts",

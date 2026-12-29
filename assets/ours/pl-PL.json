@@ -122,6 +122,7 @@
     "update_auto": "Sprawdzaj aktualizacje automatycznie",
     "update_about": "Aplikacja pyta GitHub o najnowszą wersję przy uruchomieniu i raz dziennie. Nic z Twoich rysunków nie jest wysyłane i nic nie zostanie zainstalowane bez Twojej zgody.",
     "update_damaged": "Pobrany plik był uszkodzony. Spróbuj ponownie.",
+    "update_move": "Nie można zaktualizować aplikacji w jej obecnym miejscu. Przenieś ją do folderu Aplikacje, otwórz ją tam i spróbuj ponownie.",
     "cant_update": "Nie udało się zainstalować aktualizacji: {reason}",
     "keys_about": "Kliknij skrót, aby go zmienić, a potem naciśnij nowe klawisze. Esc anuluje, a Backspace usuwa skrót.",
     "keys_reset_all": "Zresetuj wszystkie skróty",
