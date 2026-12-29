@@ -1,6 +1,6 @@
 [package]
 name = "excalidraw-rs"
-version = "1.7.0"
+version = "1.8.0"
 edition = "2024"
 description = "Excalidraw's editor as a native app for Windows, Linux and macOS"
 license = "MIT"

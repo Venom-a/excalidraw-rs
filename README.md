@@ -18,13 +18,16 @@ From the [latest release](https://github.com/Venom-a/excalidraw-rs/releases/late
 | Windows 10 and 11 | `-setup.exe` | Installer, needs no administrator |
 | Windows 10 and 11 | `-portable.zip` | Extract it and start `excalidraw-rs.exe` |
 | Linux | `-x86_64.AppImage` | Allow it to run as a program, and double-click it |
+| Mac with Apple Silicon (beta) | `-macos-arm64.zip` | Double-click it, and drag the app to Applications |
+| Mac with Intel (beta) | `-macos-x86_64.zip` | The same |
 
-All are for 64-bit PCs. The Windows files aren't signed, so Windows may warn about an unknown publisher the first time.
+The Windows and Linux files are for 64-bit PCs. The Windows files aren't signed, so Windows may warn about an unknown publisher the first time.
 Linux needs to be about as new as Ubuntu 22.04 or Debian 12, with FUSE.
 
-The app tells you when there's a newer version, and installs it when you say so.
+The app tells you when there's a newer version, and installs it when you say so. On a Mac it doesn't yet.
 
-For a Mac there's no download yet: [build it](#build-it) yourself.
+The Mac version is new and needs macOS 11 or later. It isn't signed with Apple, so it won't open the first time: try once, then
+go to System Settings > Privacy & Security and click **Open Anyway**.
 
 ## What it does
 
@@ -41,7 +44,7 @@ For a Mac there's no download yet: [build it](#build-it) yourself.
 - **Text to diagram**: describe a diagram and an AI service of your choice draws it. It needs your own API key, or a model
   on your computer such as Ollama
 - **Mermaid to Excalidraw**: turns Mermaid into shapes you can edit, without AI
-- **Drawing with AI apps**: Claude, Cursor, VS Code and others can draw, add images and export in the open window. Connect them in Preferences > AI
+- **Drawing with AI apps**: Claude, Cursor, VS Code and others can draw, add images, put slides in order and export in the open window. Connect them in Preferences > AI
 
 Press `?` in the app for the shortcuts, and Ctrl+, for the preferences.
 
@@ -60,7 +63,7 @@ With [Rust](https://rustup.rs) installed:
 
 `installer\build.ps1` makes the Windows downloads, and `linux\build.ps1` the AppImage, in Docker. `cargo test` runs the tests.
 
-On a Mac, `macos/build.sh` makes `target/dist/Excalidraw RS.app`, which you can drag to Applications. The window is drawn by
+On a Mac, `macos/build.sh` makes `target/dist/Excalidraw RS.app`, and a zip of it. The window is drawn by
 the GPU with Metal. Shortcuts have Cmd in the place of Ctrl, and Option in the place of Alt.
 
 ## License
