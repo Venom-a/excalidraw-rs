@@ -12,7 +12,7 @@ def do(name, **a):
     if r.get('isError'): raise Exception(f"{name}: {c['text']}")
     return base64.b64decode(c['data']) if c['type'] == 'image' else json.loads(c['text'])
 ask('initialize', dict(protocolVersion='2025-06-18', capabilities={}, clientInfo=dict(name='test', version='1')))
-def app(): return subprocess.run(['pgrep', '-f', 'MacOS/excalidraw-rs$'], capture_output=True, text=True).stdout.split()
+def app(): return subprocess.run(['pgrep', '-f', '/excalidraw-rs$'], capture_output=True, text=True).stdout.split()
 def shot(name): subprocess.run(['screencapture', '-x', f'{OUT}/{name}.png'], timeout=30)
 pid = app(); print('app', pid, flush=True); assert pid
 do('new_drawing'); end = time.time() + float(sys.argv[1]); rounds = 0; slowest = 0; kinds = ['rectangle', 'ellipse', 'diamond', 'sticky_note']
