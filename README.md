@@ -18,8 +18,8 @@ From the [latest release](https://github.com/Venom-a/excalidraw-rs/releases/late
 | Windows 10 and 11 | `-setup.exe` | Installer, needs no administrator |
 | Windows 10 and 11 | `-portable.zip` | Extract it and start `excalidraw-rs.exe` |
 | Linux | `-x86_64.AppImage` | Allow it to run as a program, and double-click it |
-| Mac with Apple Silicon (beta) | `-macos-arm64.zip` | Double-click it, and drag the app to Applications |
-| Mac with Intel (beta) | `-macos-x86_64.zip` | The same |
+| Mac with Apple Silicon (beta) | `-macos-arm64.dmg` | Open it, and drag the app to Applications |
+| Mac with Intel (beta) | `-macos-x86_64.dmg` | The same |
 
 The Windows and Linux files are for 64-bit PCs. The Windows files aren't signed, so Windows may warn about an unknown publisher the first time.
 Linux needs to be about as new as Ubuntu 22.04 or Debian 12, with FUSE.
@@ -63,7 +63,7 @@ With [Rust](https://rustup.rs) installed:
 
 `installer\build.ps1` makes the Windows downloads, and `linux\build.ps1` the AppImage, in Docker. `cargo test` runs the tests.
 
-On a Mac, `macos/build.sh` makes `target/dist/Excalidraw RS.app`, and a zip of it. The window is drawn by
+On a Mac, `macos/build.sh` makes `target/dist/Excalidraw RS.app`, and a `.dmg` of it. The window is drawn by
 the GPU with Metal. Shortcuts have Cmd in the place of Ctrl, and Option in the place of Alt.
 
 ## License
