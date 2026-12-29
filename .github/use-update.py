@@ -55,7 +55,7 @@ while time.time() < end and (pids() == first or len(pids()) != 1): time.sleep(.5
 time.sleep(6); shot('4-after'); now = pids()
 print('after', version(), said(), 'app', now, 'fetched', fetched, flush=True)
 print('marks:', out('xattr', '-l', APP) or 'none', '| neighbours:', [n for n in os.listdir('/Applications') if 'xcalidraw' in n])
-print('signature:', out('codesign', '--verify', '--deep', '--strict', APP) or 'fine', '| images:', out('hdiutil', 'info').count('image-path'))
+print('signature:', out('codesign', '--verify', '--deep', '--strict', APP) or 'fine', '| images:', [l.strip() for l in out('hdiutil', 'info').splitlines() if 'image-path' in l])
 settings = glob.glob(os.path.expanduser('~/Library/Application Support/*xcalidraw*/settings.json')); print(settings)
 title = out('osascript', '-e', 'tell application "System Events" to get name of window 1 of (first process whose bundle identifier is "io.github.excalidraw-rs")'); print('window:', title)
 dock = out('defaults', 'read', 'com.apple.dock', 'recent-apps'); print('in the Dock:', [l.strip() for l in dock.splitlines() if 'xcalidraw' in l and 'URL' in l], flush=True)
