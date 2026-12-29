@@ -1698,6 +1698,9 @@ fn a_big_drawing_stays_quick() {
     let mut h = start_with(None, Some(file.clone()));
     std::fs::remove_file(&file).unwrap();
     shot(&mut h, "big");
+    // each on its own made a Mac with an Intel processor stand still
+    let textures = h.ctx.tex_manager().read().num_allocated();
+    assert!(textures < 600, "{textures}");
     let t = std::time::Instant::now();
     for i in 0..20 {
         button(&mut h, pos2(600.0, 400.0), PointerButton::Middle, true, Modifiers::NONE);
@@ -1706,6 +1709,70 @@ fn a_big_drawing_stays_quick() {
         button(&mut h, pos2(600.0, 400.0), PointerButton::Middle, false, Modifiers::NONE);
     }
     println!("{:?} per frame with 3000 elements in view", t.elapsed() / 60);
+}
+
+#[test]
+fn many_shapes_share_textures() {
+    let mut scene = Scene::default();
+    let ed = excalidraw_rs::editor::Editor::default();
+    for i in 0..400 {
+        let kind = [Kind::Rectangle, Kind::Ellipse, Kind::Diamond, Kind::Line][i % 4].clone();
+        let mut e = ed.new_element(kind, [(i % 30) as f64 * 75.0, (i / 30) as f64 * 62.0]);
+        (e.width, e.height) = (30.0 + (i * 7 % 50) as f64, 25.0 + (i * 11 % 40) as f64);
+        if e.kind == Kind::Line {
+            e.points = vec![[0.0, 0.0], [e.width, e.height]];
+        }
+        e.angle = (i % 5) as f64 * 0.3;
+        e.opacity = if i % 7 == 0 { 40.0 } else { 100.0 };
+        e.background_color = ["#a5d8ff", "#ffc9c9", "transparent"][i % 3].into();
+        e.fill_style = ["hachure", "solid"][i % 2].into();
+        scene.elements.push(e.into());
+    }
+    // on a busy computer it takes a few frames until all have been drawn at another zoom
+    let settle = |h: &mut H| {
+        let mut before = u64::MAX;
+        while std::mem::replace(&mut before, h.state().canvas.rasterized) != before {
+            h.run_steps(5);
+        }
+    };
+    let look = |name: &str, alone: usize| {
+        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("many-{}.excalidraw", new_id()));
+        std::fs::write(&file, scene.to_file()).unwrap();
+        let mut h = start_at_home(None, Some(file.clone()));
+        std::fs::remove_file(&file).unwrap();
+        h.state_mut().canvas.alone = alone;
+        h.state_mut().canvas.forget_shapes();
+        settle(&mut h);
+        let all = h.ctx.tex_manager().read().num_allocated();
+        let mut seen = vec![shot(&mut h, &format!("many-{name}"))];
+        // nearer, further away, moved, and with some of them gone
+        for (n, key) in [Key::Plus, Key::Plus, Key::Minus, Key::Minus, Key::Minus].into_iter().enumerate() {
+            h.key_press_modifiers(CTRL, key);
+            settle(&mut h);
+            seen.push(shot(&mut h, &format!("many-{name}-{n}")));
+        }
+        h.key_press_modifiers(CTRL, Key::A);
+        h.run_steps(2);
+        h.key_press_modifiers(CTRL, Key::D);
+        settle(&mut h);
+        seen.push(shot(&mut h, &format!("many-{name}-twice")));
+        press(&mut h, Key::Delete);
+        settle(&mut h);
+        seen.push(shot(&mut h, &format!("many-{name}-gone")));
+        (all, seen)
+    };
+    let ((own, a), (shared, b)) = (look("alone", usize::MAX), look("shared", 0));
+    assert!(own > shared + 350, "{own} {shared}");
+    let mut before = image::RgbaImage::default();
+    for (i, (a, b)) in a.iter().zip(&b).enumerate() {
+        // below the name of the file
+        let part = |i: &image::RgbaImage| image::imageops::crop_imm(i, 0, 70, 1440, 730).to_image();
+        let (a, b) = (part(a), part(b));
+        let differ = a.pixels().zip(b.pixels()).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 2)).count();
+        assert_eq!(differ, 0, "they look the same: {i}");
+        assert!(i == 0 || a != before, "something changed: {i}");
+        before = a;
+    }
 }
 
 #[test]

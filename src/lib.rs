@@ -63,6 +63,7 @@ pub mod secret;
 #[cfg(windows)]
 pub mod savewindow;
 pub mod shape;
+pub mod sheets;
 pub mod side;
 #[cfg_attr(not(windows), path = "linux/single.rs")]
 pub mod single;

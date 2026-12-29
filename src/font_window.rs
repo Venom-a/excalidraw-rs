@@ -240,6 +240,10 @@ impl App {
     fn font_picture(&mut self, ctx: &Context, font: i64, name: &str) -> Option<TextureHandle> {
         let size = SIZE * ctx.pixels_per_point();
         let make = || Some(ctx.load_texture(name, fonts::installed_picture(name, size)?, egui::TextureOptions::LINEAR));
-        self.font_list.pictures.entry((font, (size * 100.0) as u32)).or_insert_with(make).clone()
+        let key = (font, (size * 100.0) as u32);
+        if self.font_list.pictures.len() >= crate::sheets::LISTED && !self.font_list.pictures.contains_key(&key) {
+            self.font_list.pictures.clear();
+        }
+        self.font_list.pictures.entry(key).or_insert_with(make).clone()
     }
 }

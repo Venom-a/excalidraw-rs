@@ -589,6 +589,9 @@ impl App {
                     let size = [pm.width() as usize, pm.height() as usize];
                     let image = egui::ColorImage::from_rgba_premultiplied(size, pm.data());
                     let texture = ctx.load_texture(format!("slide {}", f.id), image, egui::TextureOptions::LINEAR);
+                    if self.slides.pictures.len() >= crate::sheets::LISTED {
+                        self.slides.forget_pictures();
+                    }
                     self.slides.pictures.insert(f.id.clone(), Picture { elements, bounds, look, texture });
                 }
             }
