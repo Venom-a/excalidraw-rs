@@ -1683,16 +1683,12 @@ fn an_svg_has_the_size_thats_chosen() {
 fn a_big_drawing_stays_quick() {
     let mut scene = Scene::default();
     let ed = excalidraw_rs::editor::Editor::default();
-    let many = std::env::var("BIG").map_or(3000, |n| n.parse().unwrap());
-    for i in 0..many {
+    for i in 0..3000 {
         let mut e = ed.new_element(
             [Kind::Rectangle, Kind::Ellipse, Kind::Diamond][i % 3].clone(),
             [(i % 60) as f64 * 130.0, (i / 60) as f64 * 110.0],
         );
         (e.width, e.height) = (100.0, 80.0);
-        if std::env::var_os("MIXED").is_some() {
-            (e.width, e.height) = (10.0 + (i * 37 % 400) as f64, 10.0 + (i * 53 % 300) as f64);
-        }
         e.background_color = "#a5d8ff".into();
         e.fill_style = "hachure".into();
         scene.elements.push(e.into());
@@ -1704,8 +1700,7 @@ fn a_big_drawing_stays_quick() {
     shot(&mut h, "big");
     // each on its own made a Mac with an Intel processor stand still
     let textures = h.ctx.tex_manager().read().num_allocated();
-    let meshes = h.ctx.tessellate(h.output().shapes.clone(), 1.0).len();
-    println!("{textures} textures, {meshes} meshes");
+    assert!(textures < 600, "{textures}");
     let t = std::time::Instant::now();
     for i in 0..20 {
         button(&mut h, pos2(600.0, 400.0), PointerButton::Middle, true, Modifiers::NONE);
