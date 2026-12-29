@@ -214,7 +214,7 @@ fn prepare(edition: Edition, r: &Release, data: &[u8], program: &Path) -> Result
         Edition::Portable => unpack(data, program).map(|()| program.to_path_buf()).map_err(failed),
         Edition::AppImage => replace(data, program).map(|()| program.to_path_buf()).map_err(failed),
         #[cfg(target_os = "macos")]
-        Edition::Bundle => crate::bundle::replace(data, program).map(|()| program.to_path_buf()).map_err(failed),
+        Edition::Bundle => crate::bundle::prepare(data, program).map(|()| program.to_path_buf()).map_err(failed),
     }
 }
 
@@ -399,7 +399,7 @@ impl Updates {
         let State::Ready { start, .. } = &self.state else { return Ok(()) };
         #[cfg(target_os = "macos")]
         if self.edition == Edition::Bundle {
-            return crate::bundle::start(start);
+            return crate::bundle::finish(start, std::process::id(), "/usr/bin/open").map(drop);
         }
         let mut start = std::process::Command::new(start);
         if self.edition == Edition::Installed {

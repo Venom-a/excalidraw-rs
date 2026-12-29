@@ -14,16 +14,30 @@ jobs:
   intel:
     name: click through the update (Intel)
     runs-on: macos-15-intel
-    timeout-minutes: 12
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      # what it's to become was made before
       - uses: actions/download-artifact@v8
         with: { name: apps-macos-15-intel, run-id: 52523202720, github-token: "${{ github.token }}" }
+      - run: rm -r old && mkdir old && macos/build.sh && mv target/dist/*.dmg old/ && ls old new
+        env:
+          EXCALIDRAW_RS_UPDATES: http://127.0.0.1:8123/latest
       - run: bash .github/install.sh && python3 .github/use-update.py
         timeout-minutes: 7
       - uses: actions/upload-artifact@v7
         if: success() || failure()
         with: { name: update-intel, path: logs, retention-days: 3 }
+
+  intel-tests:
+    name: update tests (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked --test bundle
 
   # everything in one, as there are few of these
   apple:

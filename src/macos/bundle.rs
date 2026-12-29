@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::io::{Error, Result};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 /// The bundle that a program is in, if it is.
 pub fn of(program: &Path) -> Option<&Path> {
@@ -41,9 +41,8 @@ fn run<A: AsRef<OsStr>>(name: impl AsRef<OsStr>, args: impl IntoIterator<Item = 
     Err(Error::other(format!("{name}: {why}")))
 }
 
-/// Puts the app in a disk image in the place of the one that `program` is in. What runs keeps the old
-/// one, which goes away at the next start.
-pub fn replace(image: &[u8], program: &Path) -> Result<()> {
+/// Gets the app in a disk image ready to go in the place of the one that `program` is in.
+pub fn prepare(image: &[u8], program: &Path) -> Result<()> {
     let bundle = of(program).ok_or_else(|| Error::other("not in an app"))?;
     let fresh = beside(bundle, ".new");
     let dir = std::env::temp_dir().join(format!("excalidraw-rs-image-{}", crate::model::new_id()));
@@ -56,7 +55,7 @@ pub fn replace(image: &[u8], program: &Path) -> Result<()> {
         run(fresh.join(inside), ["--mcp"])
     });
     let _ = std::fs::remove_dir_all(&dir);
-    made.and_then(|()| swap(bundle, &fresh)).inspect_err(|_| {
+    made.and_then(|()| can_move(bundle)).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&fresh);
     })
 }
@@ -83,17 +82,21 @@ fn copy(image: &[u8], dir: &Path, to: &Path) -> Result<()> {
     copied
 }
 
-/// Both are only renamed, so there's never half an app.
-fn swap(bundle: &Path, fresh: &Path) -> Result<()> {
-    let old = (1..).map(|n| beside(bundle, &format!(".old{n}"))).find(|p| !p.exists()).expect("some are free");
+/// Whether macOS lets this app be moved, as it can keep apps from changing others. It tells the user then.
+fn can_move(bundle: &Path) -> Result<()> {
+    let old = aside(bundle);
     std::fs::rename(bundle, &old)?;
-    std::fs::rename(fresh, bundle).inspect_err(|_| {
-        let _ = std::fs::rename(&old, bundle);
-    })
+    std::fs::rename(&old, bundle)
 }
 
-/// Removes what earlier updates left.
+/// Where the app goes that's replaced.
+fn aside(bundle: &Path) -> PathBuf {
+    (1..).map(|n| beside(bundle, &format!(".old{n}"))).find(|p| !p.exists()).expect("some are free")
+}
+
+/// Removes what earlier updates left: the old app, or a new one if the app was never restarted for it.
 pub fn clean_up(bundle: &Path) {
+    let _ = std::fs::remove_dir_all(beside(bundle, ".new"));
     let old = beside(bundle, ".old").file_name().unwrap_or_default().to_string_lossy().into_owned();
     for f in bundle.parent().and_then(|d| d.read_dir().ok()).into_iter().flatten().flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
@@ -103,8 +106,18 @@ pub fn clean_up(bundle: &Path) {
     }
 }
 
-/// Starts the app that `program` is in, though this one hasn't ended yet.
-pub fn start(program: &Path) -> Result<()> {
+/// Puts the new app in place once the program `running` has ended, and opens it with `open`. The Dock
+/// would take them for two apps if the old one was moved while it runs. Both are only renamed, so
+/// there's never half an app, and whatever goes wrong, there's one to open.
+pub fn finish(program: &Path, running: u32, open: &str) -> Result<Child> {
+    use std::os::unix::process::CommandExt;
+    const SCRIPT: &str = r#"
+        n=0; while kill -0 "$1" 2>/dev/null && [ $n -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
+        mv "$2" "$4" && { mv "$3" "$2" || mv "$4" "$2"; }
+        exec "$5" "$2""#;
     let bundle = of(program).ok_or_else(|| Error::other("not in an app"))?;
-    run("/usr/bin/open", ["-n".as_ref(), bundle.as_os_str()])
+    let mut c = Command::new("/bin/sh");
+    c.args(["-c", SCRIPT, "update", &running.to_string()]).args([bundle, beside(bundle, ".new").as_path(), aside(bundle).as_path()]).arg(open);
+    // it goes on when this ends
+    c.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
 }

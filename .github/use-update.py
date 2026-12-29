@@ -49,7 +49,7 @@ drawing = os.path.expanduser('~/Documents/mine.excalidraw'); os.makedirs(os.path
 json.dump(dict(type='excalidraw', version=2, elements=[]), open(drawing, 'w'))
 print(out('open', '-a', APP, drawing)); time.sleep(8); first = pids(); print('app', first, running(), flush=True); shot('1-open'); assert len(first) == 1
 preferences('2-updates'); press('Update'); press('Restart now', 90, only_look=True); shot('3-ready')
-print('while the old one runs:', version(), [n for n in os.listdir('/Applications') if 'xcalidraw' in n]); press('Restart now')
+print('while the old one runs:', version(), [n for n in os.listdir('/Applications') if 'xcalidraw' in n]); assert version() != '99.0.0'; press('Restart now')
 end = time.time() + 40
 while time.time() < end and (pids() == first or len(pids()) != 1): time.sleep(.5)
 time.sleep(6); shot('4-after'); now = pids()
@@ -58,7 +58,9 @@ print('marks:', out('xattr', '-l', APP) or 'none', '| neighbours:', [n for n in 
 print('signature:', out('codesign', '--verify', '--deep', '--strict', APP) or 'fine', '| images:', out('hdiutil', 'info').count('image-path'))
 settings = glob.glob(os.path.expanduser('~/Library/Application Support/*xcalidraw*/settings.json')); print(settings)
 title = out('osascript', '-e', 'tell application "System Events" to get name of window 1 of (first process whose bundle identifier is "io.github.excalidraw-rs")'); print('window:', title)
+dock = out('defaults', 'read', 'com.apple.dock', 'recent-apps'); print('in the Dock:', [l.strip() for l in dock.splitlines() if 'xcalidraw' in l and 'URL' in l], flush=True)
 assert version() == said() == '99.0.0' and len(now) == 1 and now != first, 'not updated'
 assert 'mine' in title, 'the drawing is not open again'
 assert [n for n in os.listdir('/Applications') if 'xcalidraw' in n] == ['Excalidraw RS.app'], 'something is left'
+assert dock.count('_CFURLString"') and sum('xcalidraw' in l and 'URL' in l for l in dock.splitlines()) == 1, 'more than once in the Dock'
 preferences('5-new'); quit()

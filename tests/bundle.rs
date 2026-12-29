@@ -114,17 +114,30 @@ fn an_app_is_replaced() {
         panic!("{why}");
     }
     assert!(matches!(&state, State::Ready { start, .. } if *start == program));
+    // it waits next to the old one, out of sight, for as long as that runs
+    let mut running = Command::new("sleep").arg("60").spawn().unwrap();
+    let mut finish = bundle::finish(&program, running.id(), "/usr/bin/true").unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!((version(&program), names(&here)), ("1.0.0".into(), vec![".My Excalidraw.app.new".into(), "My Excalidraw.app".into()]));
+    running.kill().unwrap();
+    running.wait().unwrap();
+    assert!(finish.wait().unwrap().success());
     assert_eq!(version(&program), "99.0.0");
     let whole = bundle::of(&program).unwrap();
     run("codesign", &["--verify", "--deep", "--strict", text(whole)]);
     // macOS would ask about it again otherwise
     assert!(!run("xattr", &["-r", text(whole)]).contains("quarantine"));
-    // what still runs has its app next to it, out of sight, until the next start
+    // AI apps may still use the old one, until the next start
     assert_eq!(names(&here), [".My Excalidraw.app.old1", "My Excalidraw.app"]);
     std::fs::write(here.join(".My Excalidraw.app.old"), "someone else's").unwrap();
+    std::fs::create_dir(here.join(".My Excalidraw.app.new")).unwrap();
     bundle::clean_up(whole);
     assert_eq!(names(&here), [".My Excalidraw.app.old", "My Excalidraw.app"]);
     assert!(!run("mount", &[]).contains("excalidraw-rs-image"));
+    // without a new one it opens as it was
+    std::fs::remove_file(here.join(".My Excalidraw.app.old")).unwrap();
+    assert!(bundle::finish(&program, u32::MAX >> 2, "/usr/bin/true").unwrap().wait().unwrap().success());
+    assert_eq!((version(&program), names(&here)), ("99.0.0".into(), vec!["My Excalidraw.app".into()]));
     std::fs::remove_dir_all(here).unwrap();
     std::fs::remove_dir_all(there).unwrap();
 }
