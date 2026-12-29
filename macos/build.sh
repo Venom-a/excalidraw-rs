@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds target/dist/Excalidraw RS.app for this Mac, and a zip of it. Needs Xcode's command line tools.
+# Builds target/dist/Excalidraw RS.app for this Mac, and a disk image of it to download. Needs Xcode's command line tools.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=11.0
@@ -27,7 +27,16 @@ iconutil -c icns "$icons" -o "$app/Contents/Resources/icon.icns"
 
 # without an identity of Apple's it only opens on other Macs once the user allows it
 codesign --force --sign "${CODESIGN_IDENTITY:--}" "$app"
-zip="target/dist/excalidraw-rs-$version-macos-$(uname -m).zip"
-rm -f "$zip"
-ditto -c -k --keepParent "$app" "$zip"
-shasum -a 256 "$zip"
+
+# it opens as a window with the app and Applications, to drag the one to the other
+image="target/dist/excalidraw-rs-$version-macos-$(uname -m).dmg"
+window=$(mktemp -d)
+ditto "$app" "$window/Excalidraw RS.app"
+ln -s /Applications "$window/Applications"
+# the system sometimes is still busy with it
+for _ in 1 2 3; do
+    rm -f "$image"
+    hdiutil create -quiet -volname "Excalidraw RS" -srcfolder "$window" -fs HFS+ -format UDZO "$image" && break
+    sleep 5
+done
+shasum -a 256 "$image"
