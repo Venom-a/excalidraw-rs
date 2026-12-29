@@ -14,6 +14,7 @@ sed "s/VERSION/${version:?}/" macos/Info.plist > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 cp licenses/*.txt "$app/Contents/Resources/licenses/"
+cp macos/LIBRARIES.txt "$app/Contents/Resources/licenses/"
 
 # the Dock gets a sharper one while the app runs
 icons=$(mktemp -d)/icon.iconset
