@@ -16,10 +16,11 @@ jobs:
       matrix:
         os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update && rustup default stable && rustc --version && sw_vers
+      - run: cargo test --locked --no-run
       - run: cargo test --locked --no-fail-fast
       # left out above, as it asks the user on a computer of theirs
       - run: cargo test --locked --lib -- --ignored the_keychain_keeps_the_key
@@ -37,7 +38,7 @@ jobs:
       matrix:
         os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
@@ -45,15 +46,24 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: app-${{ matrix.os }}
-          path: target/dist/*.zip
+          path: target/dist/*.dmg
           retention-days: 7
+      - name: Installed from the image
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/image target/dist/*.dmg
+          ls -la /tmp/image "/tmp/image/Excalidraw RS.app/Contents/Resources/licenses"
+          test "$(readlink /tmp/image/Applications)" = /Applications
+          ditto "/tmp/image/Excalidraw RS.app" "/Applications/Excalidraw RS.app"
+          hdiutil detach /tmp/image
+          codesign --verify --deep --strict "/Applications/Excalidraw RS.app"
+          lipo -archs "/Applications/Excalidraw RS.app/Contents/MacOS/excalidraw-rs"
       - name: The AI apps' end answers
         run: |
           ask='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
-          echo "$ask" | "target/dist/Excalidraw RS.app/Contents/MacOS/excalidraw-rs" --mcp | tee /dev/stderr | grep -q '"serverInfo"'
+          echo "$ask" | "/Applications/Excalidraw RS.app/Contents/MacOS/excalidraw-rs" --mcp | tee /dev/stderr | grep -q '"serverInfo"'
       - name: The app opens
         run: |
-          open "target/dist/Excalidraw RS.app"
+          open "/Applications/Excalidraw RS.app"
           sleep 15
           mkdir -p shots
           screencapture -x shots/window.png || true
