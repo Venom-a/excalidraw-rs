@@ -1782,13 +1782,23 @@ pub fn is_web(link: &str) -> bool {
     link.starts_with("https://") || link.starts_with("http://")
 }
 
+/// The computer that a web address leads to, without the port. A name with other signs than
+/// these isn't one.
+pub fn web_host(link: &str) -> Option<&str> {
+    let host = link.split_once("://")?.1.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+    let name = if host.starts_with('[') { host.split_inclusive(']').next()? } else { host.split(':').next()? };
+    let fits = |c: char| c.is_alphanumeric() || "-._[:]%".contains(c) || !c.is_ascii() && !c.is_whitespace() && !c.is_control();
+    Some(name).filter(|n| !n.is_empty() && n.chars().all(fits))
+}
+
 /// A web address as typed, completed. Anything else gives nothing.
 pub fn web_address(s: &str) -> Option<String> {
     let s = s.trim();
-    let full = if s.contains("://") { s.to_string() } else { format!("https://{s}") };
-    let (_, rest) = full.split_once("://")?;
-    let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
-    let name = host.split(':').next()?;
+    let full = match s.split_once("://") {
+        Some((way, rest)) => format!("{}://{rest}", way.to_ascii_lowercase()),
+        None => format!("https://{s}"),
+    };
+    let name = web_host(&full)?;
     let known = name == "localhost" || (name.contains('.') && !name.starts_with('.') && !name.ends_with('.'));
     (is_web(&full) && known && !full.contains(char::is_whitespace)).then_some(full)
 }

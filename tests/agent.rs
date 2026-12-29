@@ -543,9 +543,9 @@ fn exporting() {
     a.fails("export_drawing", json!({}), "path is missing");
     a.fails("export_drawing", json!({ "path": dir.join("none").join("a.png") }), "can't be written");
     a.fails("export_drawing", json!({ "path": "relative.pdf" }), "full path");
-    a.fails("export_drawing", json!({ "path": dir.join("bad.docx") }), "Only .pdf, .svg and .png");
+    a.fails("export_drawing", json!({ "path": dir.join("bad.docx") }), "Only .pdf, .pptx, .svg and .png");
     a.fails("export_drawing", json!({ "path": folder }), "folder");
-    a.fails("export_drawing", json!({ "path": pdf, "overwrite": true, "embed_scene": true }), "PDF files can't include drawing data");
+    a.fails("export_drawing", json!({ "path": pdf, "overwrite": true, "embed_scene": true }), "can't include drawing data");
     a.fails("export_drawing", json!({ "path": pdf, "overwrite": true, "paper": "b5" }), "paper can't be");
     a.fails("export_drawing", json!({ "path": pdf, "overwrite": true, "padding": -1 }), "padding");
     a.fails("export_drawing", json!({ "path": png, "overwrite": true, "scale": 0 }), "scale");
@@ -556,4 +556,485 @@ fn exporting() {
     }
 
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn listed(a: &mut Agent, id: &str) -> Value {
+    a.ok("get_drawing", json!({ "ids": [id] }))["elements"][0].clone()
+}
+
+/// Each end of the arrow is next to the shape it's attached to, or at a point.
+fn ends_at(a: &Agent, arrow: &str, near: [[f64; 2]; 2]) {
+    let pts = excalidraw_rs::editor::global_points(a.get(arrow));
+    for (p, q) in [pts[0], pts[pts.len() - 1]].iter().zip(near) {
+        assert!((p[0] - q[0]).hypot(p[1] - q[1]) < 12.0, "{pts:?} instead of {near:?}");
+    }
+}
+
+#[test]
+fn slides_for_powerpoint() {
+    let dir = std::env::temp_dir().join(format!("excalidraw-rs-slides-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("talk.PPTX");
+    let mut a = Agent::new();
+    a.fails("order_slides", json!({ "ids": ["one"] }), "no element");
+    let slide = |id: &str, x: f64| json!([
+        { "type": "frame", "id": id, "x": x, "y": 0, "width": 960, "height": 540, "text": format!("Slide {id}") },
+        { "type": "text", "id": format!("{id} title"), "x": x + 40.0, "y": 40, "text": format!("Words of {id}") },
+    ]);
+    for (i, id) in ["one", "two", "three"].into_iter().enumerate() {
+        a.ok("add_elements", json!({ "elements": slide(id, i as f64 * 1000.0) }));
+    }
+    assert_eq!(a.ok("get_drawing", json!({}))["slides"], json!(["one", "two", "three"]));
+
+    let read = |name: &str| {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&file).unwrap()).unwrap();
+        zip.by_name(name).ok().map(|f| std::io::read_to_string(f).unwrap_or_default())
+    };
+    let v = a.ok("export_drawing", json!({ "path": file }));
+    assert_eq!((&v["format"], &v["slides"], &v["pages"], &v["left_out"]), (&json!("pptx"), &json!(3), &Value::Null, &Value::Null));
+    assert!(read("ppt/slides/slide1.xml").unwrap().contains("<a:t>Words of one") && read("ppt/slides/slide4.xml").is_none());
+
+    // one that's named goes first, the others follow
+    assert_eq!(a.ok("order_slides", json!({ "ids": ["three"] }))["slides"], json!(["three", "one", "two"]));
+    assert_eq!(a.ok("order_slides", json!({ "ids": ["two", "three"] }))["slides"], json!(["two", "three", "one"]));
+    a.ok("undo", json!({}));
+    assert_eq!(a.ok("get_drawing", json!({}))["slides"], json!(["three", "one", "two"]));
+    a.fails("order_slides", json!({ "ids": ["one title"] }), "isn't a frame");
+    a.fails("order_slides", json!({ "ids": ["one", "one"] }), "twice");
+    a.fails("order_slides", json!({ "ids": [] }), "empty");
+    a.fails("order_slides", json!({}), "missing");
+
+    a.fails("export_drawing", json!({ "path": file }), "exists already");
+    a.fails("export_drawing", json!({ "path": file, "overwrite": true, "embed_scene": true }), "can't include");
+    a.ok("add_elements", json!({ "elements": [{ "type": "rectangle", "id": "out", "x": 0, "y": 900 }] }));
+    let v = a.ok("export_drawing", json!({ "path": file, "overwrite": true, "pictures": true }));
+    assert_eq!((&v["slides"], &v["left_out"]), (&json!(3), &json!(1)));
+    assert!(!read("ppt/slides/slide1.xml").unwrap().contains("<a:t>") && read("ppt/media/image3.png").is_some());
+    let v = a.ok("export_drawing", json!({ "path": file, "overwrite": true, "each_frame": false }));
+    assert_eq!((&v["slides"], &v["left_out"]), (&json!(1), &Value::Null));
+    #[cfg(windows)]
+    {
+        // a file hidden in another one
+        let hidden = format!("{}:hidden.pptx", dir.join("x.pptx").display());
+        a.fails("export_drawing", json!({ "path": hidden }), "can't have a colon");
+        assert!(!dir.join("x.pptx").exists());
+        for name in ["CON.pptx", "nul.pptx", "Com1.x.pptx"] {
+            a.fails("export_drawing", json!({ "path": dir.join(name) }), "keeps the name");
+        }
+        // PowerPoint doesn't let others replace what it has open
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&file).unwrap();
+        a.fails("export_drawing", json!({ "path": file, "overwrite": true }), "open in another program");
+        drop(held);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing is left behind");
+    }
+    let v = a.ok("export_drawing", json!({ "path": file, "overwrite": true, "ids": ["two"] }));
+    assert_eq!(v["slides"], json!(1));
+    assert!(read("ppt/slides/slide1.xml").unwrap().contains("Words of two"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn front_back_and_groups() {
+    let mut a = Agent::new();
+    a.ok("add_elements", json!({ "elements": [
+        { "type": "rectangle", "id": "a", "x": 0, "y": 0, "text": "A" },
+        { "type": "rectangle", "id": "b", "x": 40, "y": 20, "text": "B" },
+        { "type": "rectangle", "id": "c", "x": 80, "y": 40, "text": "C" },
+        { "type": "rectangle", "id": "d", "x": 400, "y": 40 },
+    ] }));
+    let order = |a: &mut Agent, ids: Value, to: &str| {
+        a.ok("order_elements", json!({ "ids": ids, "to": to }))["back_to_front"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect::<String>()
+    };
+    assert_eq!(order(&mut a, json!(["a"]), "front"), "bcda");
+    assert_eq!(order(&mut a, json!(["d"]), "back"), "dbca");
+    assert_eq!(order(&mut a, json!(["d"]), "forward"), "bdca");
+    assert_eq!(order(&mut a, json!(["c", "a"]), "backward"), "bcad");
+    let label = a.get("a").bound_text_id().unwrap().to_string();
+    let at = |a: &Agent, id: &str| a.app.ed.elements().iter().position(|e| e.id == id).unwrap();
+    assert_eq!(at(&a, &label), at(&a, "a") + 1, "its text goes along");
+    // a label stands for its shape
+    assert_eq!(order(&mut a, json!([label]), "back"), "abcd");
+    a.ok("undo", json!({}));
+    assert_eq!(at(&a, "b"), 0);
+    a.fails("order_elements", json!({ "ids": ["a"], "to": "top" }), "to can't be");
+    a.fails("order_elements", json!({ "ids": ["a"] }), "to is missing");
+    a.fails("order_elements", json!({ "ids": [], "to": "front" }), "empty");
+    a.fails("order_elements", json!({ "ids": ["x"], "to": "front" }), "no element");
+
+    // the user has one of them selected
+    a.app.ed.selected = ["a".to_string()].into();
+    assert_eq!(a.ok("group_elements", json!({ "ids": ["a", "b"] }))["grouped"], json!(["a", "b"]));
+    assert_eq!(a.app.ed.selected, ["a".to_string(), "b".to_string()].into());
+    assert!(a.get(&label).group_ids == a.get("a").group_ids && a.get("a").group_ids == a.get("b").group_ids);
+    a.fails("group_elements", json!({ "ids": ["a", "b"] }), "one group already");
+    a.fails("group_elements", json!({ "ids": ["c"] }), "At least two");
+    // a group in a group, named by one of its elements
+    assert_eq!(a.ok("group_elements", json!({ "ids": ["b", "c"] }))["grouped"], json!(["a", "b", "c"]));
+    assert_eq!((a.get("a").group_ids.len(), a.get("c").group_ids.len()), (2, 1));
+    assert_eq!(a.ok("ungroup_elements", json!({ "ids": ["c"] }))["ungrouped"], json!(["a", "b", "c"]));
+    assert_eq!((a.get("a").group_ids.len(), a.get("c").group_ids.len()), (1, 0));
+    a.ok("ungroup_elements", json!({ "ids": ["a"] }));
+    a.fails("ungroup_elements", json!({ "ids": ["a", "d"] }), "None of these");
+    a.ok("undo", json!({}));
+    assert_eq!(a.get("b").group_ids.len(), 1);
+
+    a.app.ed.edit("b", |e| e.locked = true);
+    a.fails("order_elements", json!({ "ids": ["b"], "to": "front" }), "locked");
+    a.fails("group_elements", json!({ "ids": ["a", "c"] }), "locked");
+    a.fails("ungroup_elements", json!({ "ids": ["a"] }), "locked");
+}
+
+#[test]
+fn links() {
+    let mut a = Agent::new();
+    a.ok("add_elements", json!({ "elements": [
+        { "type": "rectangle", "id": "a", "x": 0, "y": 0, "text": "Shop", "link": "example.com/shop" },
+        { "type": "text", "id": "t", "x": 0, "y": 200, "text": "Write to us", "link": "someone@example.com" },
+        { "type": "line", "id": "l", "points": [[0, 300], [100, 300]] },
+    ] }));
+    assert_eq!(listed(&mut a, "a")["link"], "https://example.com/shop");
+    assert_eq!(listed(&mut a, "t")["link"], "mailto:someone@example.com");
+    let v = a.ok("create_diagram", json!({ "nodes": [{ "id": "home", "label": "Home", "link": "https://example.com" }, { "id": "b", "label": "B" }] }));
+    assert_eq!(v["node_ids"]["home"], "home");
+    assert_eq!(listed(&mut a, "home")["link"], "https://example.com");
+    assert!(listed(&mut a, "b")["link"].is_null());
+
+    a.ok("update_elements", json!({ "elements": [{ "id": "a", "link": "" }, { "id": "l", "link": "http://localhost:3000" }] }));
+    assert!(a.get("a").link.is_none() && a.get("l").link.as_deref() == Some("http://localhost:3000"));
+    // nothing that starts a program or opens a file
+    for bad in ["javascript:alert(1)", "file:///C:/Windows/System32/calc.exe", "C:\\Windows\\System32\\calc.exe", "a note", "https://example.com/a b",
+        "\\\\server\\share\\x.exe", "https://", "mailto:"] {
+        a.fails("update_elements", json!({ "elements": [{ "id": "a", "link": bad }] }), "isn't a web or email address");
+        a.fails("add_elements", json!({ "elements": [{ "type": "ellipse", "x": 0, "y": 0, "link": bad }] }), "isn't a web or email address");
+    }
+}
+
+#[test]
+fn arrows_and_lines_get_another_shape() {
+    let mut a = Agent::new();
+    a.ok("add_elements", json!({ "elements": [
+        { "type": "rectangle", "id": "a", "x": 0, "y": 0, "width": 100, "height": 60 },
+        { "type": "rectangle", "id": "b", "x": 300, "y": 0, "width": 100, "height": 60 },
+        { "type": "rectangle", "id": "c", "x": 0, "y": 300, "width": 100, "height": 60 },
+        { "type": "arrow", "id": "x", "from": "a", "to": "b", "text": "asks", "stroke_color": "#e03131", "stroke_style": "dashed" },
+        { "type": "line", "id": "l", "points": [[600, 0], [700, 0]] },
+        { "type": "freedraw", "id": "d", "points": [[600, 200], [640, 240], [700, 200]] },
+    ] }));
+    let update = |a: &mut Agent, v: Value| a.ok("update_elements", json!({ "elements": [v] }));
+    let bound = |a: &Agent, id: &str| a.get(id).bound_elements.iter().flatten().any(|b| b.id == "x");
+    ends_at(&a, "x", [[100.0, 30.0], [300.0, 30.0]]);
+
+    // around something, with both ends where they were
+    update(&mut a, json!({ "id": "x", "points": [[50, 30], [200, -150], [350, 30]] }));
+    let v = listed(&mut a, "x");
+    assert_eq!((v["points"].as_array().unwrap().len(), &v["points"][1]), (3, &json!([200, -150])));
+    assert_eq!((&v["from"], &v["to"], &v["text"]), (&json!("a"), &json!("b"), &json!("asks")));
+
+    // to another shape
+    update(&mut a, json!({ "id": "x", "to": "c" }));
+    ends_at(&a, "x", [[50.0, 60.0], [50.0, 300.0]]);
+    assert!(bound(&a, "a") && !bound(&a, "b") && bound(&a, "c"));
+    let e = a.get("x");
+    assert_eq!((&*e.stroke_color, &*e.stroke_style, e.points.len()), ("#e03131", "dashed", 2));
+    let label = a.get(e.bound_text_id().unwrap());
+    assert!((label.y + label.height / 2.0 - 180.0).abs() < 15.0, "the label is in the middle of it");
+
+    // other forms
+    update(&mut a, json!({ "id": "x", "arrow_type": "elbow", "to": "b" }));
+    assert!(a.get("x").is_elbow() && listed(&mut a, "x")["arrow_type"] == "elbow");
+    ends_at(&a, "x", [[100.0, 30.0], [300.0, 30.0]]);
+    update(&mut a, json!({ "id": "x", "to": "c" }));
+    ends_at(&a, "x", [[50.0, 60.0], [50.0, 300.0]]);
+    // when its shapes were moved, it finds new sides if it's attached again
+    a.ok("update_elements", json!({ "elements": [{ "id": "c", "x": 300, "y": 0 }, { "id": "b", "x": 0, "y": 300 }] }));
+    update(&mut a, json!({ "id": "x", "from": "a", "to": "c" }));
+    ends_at(&a, "x", [[100.0, 30.0], [300.0, 30.0]]);
+    a.ok("update_elements", json!({ "elements": [{ "id": "c", "x": 0, "y": 300 }, { "id": "b", "x": 300, "y": 0 }] }));
+    update(&mut a, json!({ "id": "x", "from": "a", "to": "c" }));
+    ends_at(&a, "x", [[50.0, 60.0], [50.0, 300.0]]);
+    update(&mut a, json!({ "id": "x", "arrow_type": "straight", "heads": "both" }));
+    let e = a.get("x");
+    assert!(!e.is_elbow() && e.roundness.is_none() && e.points.len() == 2 && e.start_arrowhead.is_some());
+
+    // heads of another form stay, and the rest isn't touched
+    a.app.ed.edit("x", |e| e.end_arrowhead = Some("triangle".into()));
+    let pts = a.get("x").points.clone();
+    update(&mut a, json!({ "id": "x", "heads": "end" }));
+    let e = a.get("x");
+    assert_eq!((e.start_arrowhead.as_deref(), e.end_arrowhead.as_deref(), &e.points), (None, Some("triangle"), &pts));
+
+    // from a shape to itself and back
+    update(&mut a, json!({ "id": "x", "to": "a" }));
+    ends_at(&a, "x", [[100.0, 30.0], [50.0, 60.0]]);
+    assert!(a.get("x").points.len() == 5 && !bound(&a, "c"));
+    update(&mut a, json!({ "id": "x", "to": "b" }));
+    ends_at(&a, "x", [[100.0, 30.0], [300.0, 30.0]]);
+
+    // let go of
+    update(&mut a, json!({ "id": "x", "from": "", "points": [[150, 200], [350, 30]] }));
+    ends_at(&a, "x", [[150.0, 200.0], [315.0, 60.0]]);
+    assert!(a.get("x").start_binding.is_none() && !bound(&a, "a") && bound(&a, "b"));
+
+    update(&mut a, json!({ "id": "l", "points": [[600, 0], [700, 0], [650, 80], [600, 0]] }));
+    assert_eq!((a.get("l").width, a.get("l").height, a.get("l").points.len()), (100.0, 80.0, 4));
+    a.picture("reshaped");
+    a.ok("undo", json!({}));
+    // in a frame it's shown with what else is in there
+    a.ok("add_elements", json!({ "elements": [{ "type": "frame", "id": "f", "x": 1000, "y": 0 }] }));
+    a.ok("update_elements", json!({ "elements": [{ "id": "l", "points": [[1100, 100], [1200, 100]] }] }));
+    assert_eq!(a.get("l").frame_id.as_deref(), Some("f"));
+    assert_eq!(a.get("l").points.len(), 2);
+
+    let mut no = |v: Value, with: &str| a.fails("update_elements", json!({ "elements": [v] }), with);
+    no(json!({ "id": "l", "to": "a" }), "Only arrows have to");
+    no(json!({ "id": "a", "points": [[0, 0], [5, 5]] }), "Only arrows and lines");
+    no(json!({ "id": "d", "points": [[0, 0], [5, 5]] }), "Only arrows and lines");
+    no(json!({ "id": "l", "points": [[5, 5]] }), "At least two");
+    no(json!({ "id": "l", "points": [] }), "At least two");
+    no(json!({ "id": "l", "points": [[5, 5], [5, 5]] }), "At least two");
+    no(json!({ "id": "l", "points": [[5, 5], ["a", 5]] }), "isn't an [x, y] point");
+    no(json!({ "id": "l", "points": [[5, 5], [9, 9]], "x": 4 }), "either points");
+    no(json!({ "id": "l", "width": 50 }), "other points");
+    no(json!({ "id": "x", "to": "nope" }), "no element");
+    no(json!({ "id": "x", "to": "l" }), "can't attach");
+    no(json!({ "id": "x", "arrow_type": "wavy" }), "arrow_type can't be");
+    a.app.ed.edit("x", |e| e.locked = true);
+    a.fails("update_elements", json!({ "elements": [{ "id": "x", "to": "c" }] }), "locked");
+}
+
+/// Exports a PowerPoint and an SVG file, and reads them as strictly as other programs do.
+fn sound_files(a: &mut Agent, after: &str) {
+    let dir = std::env::temp_dir().join(format!("excalidraw-rs-sound-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let frames = a.app.ed.elements().iter().any(|e| e.kind == Kind::Frame);
+    let numbers = |xml: &str, name: &str| -> Vec<i64> {
+        xml.split(&format!(" {name}=\"")).skip(1).filter_map(|s| s.split('"').next()?.parse().ok()).collect()
+    };
+    for pictures in [false, true] {
+        let file = dir.join("a.pptx");
+        a.ok("export_drawing", json!({ "path": file, "overwrite": true, "each_frame": frames, "pictures": pictures }));
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&file).unwrap()).unwrap();
+        for i in 0..zip.len() {
+            let f = zip.by_index(i).unwrap();
+            let name = f.name().unwrap().to_string();
+            if name.ends_with(".xml") || name.ends_with(".rels") {
+                let xml = std::io::read_to_string(f).unwrap();
+                resvg::usvg::roxmltree::Document::parse(&xml).unwrap_or_else(|e| panic!("{after}: {name}: {e}"));
+                let far = ["x", "y", "cx", "cy", "w", "h", "lIns", "tIns", "rIns", "bIns"].iter().flat_map(|n| numbers(&xml, n)).map(i64::abs).max();
+                assert!(far.is_none_or(|n| n < 1 << 31), "{after}: {name} has a {far:?}");
+                let lines = xml.split("<a:ln w=\"").skip(1).filter_map(|s| s.split('"').next()?.parse::<i64>().ok());
+                assert!(lines.into_iter().all(|w| (0..=20_116_800).contains(&w)), "{after}: a line in {name} is too thick");
+                assert!(numbers(&xml, "sz").iter().all(|s| (100..=400_000).contains(s)), "{after}: {name}");
+            }
+        }
+    }
+    let file = dir.join("a.svg");
+    a.ok("export_drawing", json!({ "path": file }));
+    let svg = std::fs::read_to_string(&file).unwrap();
+    let options = resvg::usvg::roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+    resvg::usvg::roxmltree::Document::parse_with_options(&svg, options).unwrap_or_else(|e| panic!("{after}: SVG: {e}"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// PowerPoint doesn't open a file with one wrong character or number in it.
+#[test]
+fn strange_slides_open_in_other_programs() {
+    let mut a = Agent::new();
+    let text = "a\u{0}b\u{1}c\u{8}d\u{b}e\u{1f}f\u{7f}g\u{fffe}h\u{ffff}i\u{2028}j ]]> </a:t> & \"'\t😀";
+    a.ok("add_elements", json!({ "elements": [
+        { "type": "frame", "id": "f", "x": 0, "y": 0, "width": 960, "height": 540, "text": text },
+        { "type": "rectangle", "id": "r", "x": 40, "y": 40, "text": text, "link": "https://example.com/?a=\u{fffe}<b>&c=\"" },
+        { "type": "text", "id": "t", "x": 400, "y": 40, "text": text },
+    ] }));
+    sound_files(&mut a, "strange texts");
+    a.ok("add_elements", json!({ "elements": [
+        { "type": "frame", "id": "tiny", "x": 5000, "y": 0, "width": 1, "height": 1 },
+        { "type": "ellipse", "id": "giant", "x": 4000, "y": -1000, "width": 100000, "height": 100000, "text": "A" },
+    ] }));
+    a.ok("delete_elements", json!({ "ids": ["f"] }));
+    sound_files(&mut a, "a tiny frame");
+}
+
+/// An arrow that was an elbow one stays at its shape when that gets much larger.
+#[test]
+fn an_elbow_arrow_made_straight_stays_at_its_shape() {
+    let mut a = Agent::new();
+    a.ok("add_elements", json!({ "elements": [
+        { "type": "rectangle", "id": "thin", "x": 0, "y": 0, "width": 4, "height": 200 },
+        { "type": "rectangle", "id": "far", "x": 600, "y": 0, "width": 100, "height": 200 },
+        { "type": "arrow", "id": "x", "from": "thin", "to": "far", "arrow_type": "elbow" },
+    ] }));
+    a.ok("update_elements", json!({ "elements": [{ "id": "x", "arrow_type": "straight" }] }));
+    a.ok("update_elements", json!({ "elements": [{ "id": "thin", "width": 300 }] }));
+    ends_at(&a, "x", [[300.0, 100.0], [600.0, 100.0]]);
+}
+
+/// Nor does it get lost at a shape that it touches already.
+#[test]
+fn an_arrow_doesnt_lose_its_length() {
+    let mut a = Agent::new();
+    a.ok("add_elements", json!({ "elements": [
+        { "type": "rectangle", "id": "r", "x": 0, "y": 0, "width": 100, "height": 100 },
+        { "type": "arrow", "id": "x", "from": "r", "to": "r" },
+    ] }));
+    a.ok("update_elements", json!({ "elements": [{ "id": "x", "from": "", "to": "" }] }));
+    a.fails("update_elements", json!({ "elements": [{ "id": "x", "to": "r" }] }), "no length");
+    assert!(a.get("x").end_binding.is_none());
+    a.ok("update_elements", json!({ "elements": [{ "id": "x", "to": "r", "points": [[300, 50], [100, 50]] }] }));
+    ends_at(&a, "x", [[300.0, 50.0], [100.0, 50.0]]);
+}
+
+/// A frame drawn around the label of an arrow doesn't take it from its arrow.
+#[test]
+fn a_frame_takes_no_label_alone() {
+    let mut a = Agent::new();
+    a.ok("add_elements", json!({ "elements": [{ "type": "arrow", "id": "x", "points": [[0, 0], [1000, 0]], "text": "in the middle" }] }));
+    a.ok("add_elements", json!({ "elements": [{ "type": "frame", "id": "f", "x": 350, "y": -100, "width": 300, "height": 200 }] }));
+    sound(&a, "a frame around a label");
+    let label = a.get("x").bound_text_id().unwrap().to_string();
+    assert_eq!(a.get(&label).frame_id, a.get("x").frame_id);
+}
+
+/// What has to be true of every drawing, whatever was done to it.
+fn sound(a: &Agent, after: &str) {
+    let els = a.app.ed.elements();
+    let find = |id: &str| els.iter().find(|e| e.id == id);
+    let ids: std::collections::HashSet<&str> = els.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids.len(), els.len(), "{after}: every id is there once");
+    for (i, e) in els.iter().enumerate() {
+        let all = [e.x, e.y, e.width, e.height, e.angle];
+        assert!(all.iter().chain(e.points.iter().flatten()).all(|n| n.is_finite()), "{after}: {} {all:?}", e.id);
+        assert!(e.width >= 0.0 && e.height >= 0.0, "{after}: {} {all:?}", e.id);
+        if let Some(f) = &e.frame_id {
+            assert!(find(f).is_some_and(|f| f.kind == Kind::Frame), "{after}: the frame of {}", e.id);
+        }
+        if let Some(c) = &e.container_id {
+            let c = find(c).unwrap_or_else(|| panic!("{after}: {} is on nothing", e.id));
+            assert_eq!(c.bound_text_id(), Some(e.id.as_str()), "{after}");
+            assert_eq!((&c.group_ids, &c.frame_id), (&e.group_ids, &e.frame_id), "{after}: {} and its label", c.id);
+            assert_eq!(els[i - 1].id, c.id, "{after}: a label is right above its shape");
+        }
+        for b in e.bound_elements.iter().flatten() {
+            let o = find(&b.id).unwrap_or_else(|| panic!("{after}: {} knows {}, which isn't there", e.id, b.id));
+            let back = [&o.start_binding, &o.end_binding].into_iter().flatten().any(|b| b.element_id == e.id);
+            assert!(back || o.container_id.as_ref() == Some(&e.id), "{after}: {} doesn't know {}", o.id, e.id);
+        }
+        if e.kind != Kind::Arrow {
+            continue;
+        }
+        let pts = excalidraw_rs::editor::global_points(e);
+        for (b, p) in [(&e.start_binding, pts[0]), (&e.end_binding, pts[pts.len() - 1])] {
+            let Some(b) = b else { continue };
+            let s = find(&b.element_id).unwrap_or_else(|| panic!("{after}: {} is attached to nothing", e.id));
+            assert!(s.bound_elements.iter().flatten().any(|r| r.id == e.id), "{after}: {} doesn't know its arrow {}", s.id, e.id);
+            let r = shape::scene_bounds(s);
+            let off = [r.x1 - p[0], p[0] - r.x2, r.y1 - p[1], p[1] - r.y2].into_iter().fold(0.0, f64::max);
+            assert!(off < 20.0, "{after}: {} ends {off} away from {}", e.id, s.id);
+        }
+    }
+}
+
+/// Many changes in no order at all. Each either works or changes nothing, and can be taken back.
+#[test]
+fn nothing_breaks_a_drawing() {
+    let runs: u64 = std::env::var("RUNS").ok().and_then(|r| r.parse().ok()).unwrap_or(6);
+    let first: u64 = std::env::var("FIRST").ok().and_then(|r| r.parse().ok()).unwrap_or(1);
+    let mut done = std::collections::BTreeMap::<&str, (usize, usize)>::new();
+    for seed in first..first + runs {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut roll = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) % n
+        };
+        let mut a = Agent::new();
+        a.ok("new_drawing", json!({}));
+        for step in 0..250 {
+            let ids: Vec<String> = a.app.ed.elements().iter().map(|e| e.id.clone()).collect();
+            let mut some = |n: u64| -> Vec<String> {
+                (0..=roll(n)).filter_map(|_| ids.get(roll(ids.len().max(1) as u64) as usize).cloned()).collect()
+            };
+            let (one, other, few) = (some(1).pop(), some(1).pop(), some(5));
+            let mut one = one.unwrap_or("nobody".into());
+            let other = if roll(8) == 0 { String::new() } else { other.unwrap_or("nobody".into()) };
+            let mut at = || json!([roll(3000) as f64 - 1500.0, roll(3000) as f64 - 1500.0]);
+            let (p, q, r) = (at(), at(), at());
+            let kinds = ["rectangle", "ellipse", "diamond", "text", "sticky_note", "frame", "arrow", "line", "freedraw"];
+            let kind = kinds[roll(kinds.len() as u64) as usize];
+            let form = ["straight", "curved", "elbow"][roll(3) as usize];
+            let heads = ["end", "start", "both", "none"][roll(4) as usize];
+            let text = ["", "yes", "A longer text that needs more than one line", "سلام world", "😀 & <b>\u{1}\u{fffe}"][roll(5) as usize];
+            let (tool, args) = match roll(16) {
+                0..=3 => ("add_elements", match kind {
+                    "arrow" if roll(3) > 0 => json!({ "elements": [{ "type": kind, "from": one, "to": other, "arrow_type": form, "text": text }] }),
+                    "arrow" => json!({ "elements": [{ "type": kind, "points": [p, q, r], "arrow_type": form, "heads": heads }] }),
+                    "line" | "freedraw" => json!({ "elements": [{ "type": kind, "points": [p, q, r] }] }),
+                    _ => json!({ "elements": [{ "type": kind, "x": p[0], "y": p[1], "text": if kind == "text" { "Words" } else { text },
+                        "angle": if kind != "frame" && roll(4) == 0 { json!(roll(360)) } else { Value::Null } }] }),
+                }),
+                4 => ("order_elements", json!({ "ids": few, "to": (["front", "back", "forward", "backward"][roll(4) as usize]) })),
+                5 => ("group_elements", json!({ "ids": few })),
+                6 => ("ungroup_elements", json!({ "ids": few })),
+                7 => ("order_slides", json!({ "ids": few })),
+                8 => ("delete_elements", json!({ "ids": [one] })),
+                9 => ("update_elements", json!({ "elements": [{ "id": one, "x": p[0], "y": p[1] }] })),
+                10 => ("update_elements", json!({ "elements": [{ "id": one, "to": other, "arrow_type": form }] })),
+                11 => ("update_elements", json!({ "elements": [{ "id": one, "from": other, "heads": heads }] })),
+                12 => ("update_elements", json!({ "elements": [{ "id": one, "points": [p, q, r] }] })),
+                13 => ("update_elements", json!({ "elements": [{ "id": one, "from": other, "to": few.first(), "points": [p, q, r] }] })),
+                14 => ("update_elements", json!({ "elements": [{ "id": one, "text": text, "link": "example.com" }] })),
+                _ => ("update_elements", json!({ "elements": [{ "id": one, "width": roll(400), "height": roll(400) }] })),
+            };
+            // mostly with what each is for
+            let mut args = args;
+            let of = |kinds: &[Kind]| -> Vec<String> {
+                a.app.ed.elements().iter().filter(|e| kinds.contains(&e.kind)).map(|e| e.id.clone()).collect()
+            };
+            let (arrows, mut frames) = (of(&[Kind::Arrow, Kind::Line]), of(&[Kind::Frame]));
+            let reshapes = ["points", "from", "to"].iter().any(|k| !args["elements"][0][*k].is_null());
+            if tool == "update_elements" && reshapes && !arrows.is_empty() && roll(6) > 0 {
+                one = arrows[roll(arrows.len() as u64) as usize].clone();
+                args["elements"][0]["id"] = json!(one);
+            }
+            if tool == "order_slides" && roll(6) > 0 {
+                for i in (1..frames.len()).rev() {
+                    frames.swap(i, roll(i as u64 + 1) as usize);
+                }
+                frames.truncate(roll(6) as usize + 1);
+                args = json!({ "ids": frames });
+            }
+            let what = format!("seed {seed}, step {step}: {tool} {args}");
+            let mut asked = args["ids"].as_array().cloned().unwrap_or_default();
+            let mut seen = std::collections::HashSet::new();
+            asked.retain(|id| seen.insert(id.clone()));
+            let before = a.app.ed.scene.elements.clone();
+            let worked = a.ask(tool, args).is_ok();
+            let n = done.entry(tool).or_default();
+            if worked { n.0 += 1 } else { n.1 += 1 }
+            sound(&a, &what);
+            let same = |x: &[std::sync::Arc<Element>], y: &[std::sync::Arc<Element>]| excalidraw_rs::editor::same_elements(x, y);
+            if !worked {
+                assert!(same(&before, a.app.ed.elements()), "{what} failed but changed something");
+                continue;
+            }
+            if tool == "order_slides" {
+                let now = a.ok("get_drawing", json!({}))["slides"].clone();
+                assert_eq!(now.as_array().unwrap()[..asked.len()], asked, "{what}");
+            }
+            if roll(4) == 0 && !same(&before, a.app.ed.elements()) {
+                a.ok("undo", json!({}));
+                sound(&a, &format!("{what}, taken back"));
+                assert!(same(&before, a.app.ed.elements()), "{what}, taken back, but not as it was");
+            }
+        }
+        if !a.app.ed.elements().is_empty() {
+            sound_files(&mut a, &format!("seed {seed}"));
+        }
+        let again = Scene::parse(&a.app.ed.scene.to_file()).unwrap();
+        assert_eq!(again.elements.len(), a.app.ed.elements().len(), "seed {seed}: the file has everything");
+    }
+    println!("{done:?}");
+    assert!(first > 1 || done.values().all(|n| n.0 > 5), "all of them worked sometimes: {done:?}");
 }

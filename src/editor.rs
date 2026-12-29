@@ -1948,15 +1948,16 @@ impl Editor {
     /// Lets a new frame take in what it was drawn around.
     pub fn fill_frame(&mut self, frame: &str) {
         let Some(b) = self.get(frame).map(|f| shape::unrotated_bounds(f)) else { return };
-        let inside: Vec<_> = self
+        let inside: Ids = self
             .scene
             .elements
             .iter()
-            .filter(|e| e.kind != Kind::Frame && e.frame_id.is_none())
+            .filter(|e| e.kind != Kind::Frame && e.frame_id.is_none() && e.container_id.is_none())
             .filter(|e| b.contains_bounds(&shape::scene_bounds(e)))
             .map(|e| e.id.clone())
             .collect();
-        for id in inside {
+        // a label goes where its shape goes
+        for id in self.with_labels(&inside) {
             self.edit(&id, |e| e.frame_id = Some(frame.into()));
         }
     }

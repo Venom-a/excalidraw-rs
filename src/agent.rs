@@ -9,10 +9,13 @@ use crate::editor::*;
 use crate::embed;
 use crate::export;
 use crate::geom::*;
+use crate::hyperlink::{can_open, completed};
 use crate::layout::{Direction, Plan, layered};
 use crate::link::PATIENCE;
 use crate::model::*;
 use crate::pdf;
+use crate::pptx;
+use crate::present;
 use crate::raster::{self, Images};
 use crate::shape;
 use crate::text;
@@ -40,10 +43,13 @@ the user sees every change right away and can undo it. For flowcharts, architect
 boxes with arrows, use create_diagram: it places everything itself. Use add_elements for anything else, with \
 positions of your own: x grows to the right, y downwards, in pixels, and a box with a short label is about 160x70. \
 It also adds images, from files on this computer or from SVG code of your own, for logos, icons and simple pictures. \
-Look at the result with view_drawing and correct overlaps with update_elements. Call get_drawing first when the user \
+Look at the result with view_drawing and correct overlaps with update_elements, or order_elements if something is \
+hidden behind something else. Call get_drawing first when the user \
 refers to what's already there. The user's own work is in the same drawing, so only change or delete what they asked for. \
 Several drawings can be open in tabs; all of this is about the one in front. \
-Use export_drawing to render the drawing to a PDF, SVG or PNG file when the user asks for it.";
+Use export_drawing to make a PDF, PowerPoint, SVG or PNG file of it when the user asks for one. For a presentation, draw \
+each slide in a frame of its own, all of the same size such as 960x540, with nothing outside of them; each becomes a \
+slide or page, and order_slides sets their order.";
 
 fn style_properties() -> Map<String, Value> {
     let v = json!({
@@ -68,8 +74,13 @@ fn schema(properties: Value, required: &[&str]) -> Value {
 /// The tools, as MCP describes them.
 pub fn tools() -> Value {
     let id_list = json!({ "type": "array", "items": { "type": "string" } });
+    let link = json!({ "type": "string", "description": "A web or email address that a click on it opens. An empty text removes it" });
     let points = json!({ "type": "array", "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
         "description": "For arrows, lines and freehand: absolute [x, y] positions" });
+    let new_points = json!({ "type": "array", "items": points["items"], "minItems": 2,
+        "description": "For arrows and lines: all of its new absolute [x, y] positions, instead of x and y. Attached ends stay attached, and an elbow arrow finds its own way between its ends" });
+    let arrow_types = json!({ "type": "string", "enum": ["straight", "curved", "elbow"] });
+    let heads = json!({ "type": "string", "enum": ["end", "start", "both", "none"] });
     let place = json!({
         "x": { "type": "number", "description": "Left edge" }, "y": { "type": "number", "description": "Top edge" },
         "width": { "type": "number" }, "height": { "type": "number" },
@@ -89,23 +100,32 @@ pub fn tools() -> Value {
             "from": { "type": "string", "description": "For arrows: the id of the shape it starts at. It stays attached" },
             "to": { "type": "string", "description": "For arrows: the id of the shape it points to" },
             "points": points,
+            "link": link,
             "path": { "type": "string", "description": "For images: the full path of a PNG, JPEG, GIF, WebP, BMP or SVG file. With only a width or a height the image keeps its proportions, and with neither it's at most 500 large" },
             "svg": { "type": "string", "description": "For images, instead of a path: the picture itself as SVG code, at most 1 MB. It needs xmlns=\"http://www.w3.org/2000/svg\", a width and a height, which should be about as large as it's shown to look sharp. It can't load anything from elsewhere" },
-            "arrow_type": { "type": "string", "enum": ["straight", "curved", "elbow"] },
-            "heads": { "type": "string", "enum": ["end", "start", "both", "none"] },
+            "arrow_type": arrow_types,
+            "heads": heads,
             "rounded": { "type": "boolean", "description": "Rounded corners, the default except for images" },
             "group": { "type": "string", "description": "Elements with the same name here are grouped" },
         }))),
         &["type"],
     );
-    let change = schema(Value::Object(with(json!({ "id": { "type": "string" } }))), &["id"]);
+    let change = schema(Value::Object(with(json!({
+            "id": { "type": "string" },
+            "points": new_points,
+            "from": { "type": "string", "description": "For arrows: the id of another shape to start at, or an empty text to let go of the one it's attached to" },
+            "to": { "type": "string", "description": "For arrows: the id of another shape to point to, or an empty text to let go of it. The arrow goes straight there unless points are given. An elbow arrow keeps its sides when its shapes are moved; give from and to again to have it choose new ones" },
+            "arrow_type": arrow_types,
+            "heads": heads,
+            "link": link,
+        }))), &["id"]);
     let tool = |name: &str, title: &str, description: &str, input: Value, reads: bool, destroys: bool| {
         json!({ "name": name, "title": title, "description": description, "inputSchema": input,
             "annotations": { "title": title, "readOnlyHint": reads, "destructiveHint": destroys, "openWorldHint": false } })
     };
     json!([
         tool("get_drawing", "Read the drawing",
-            "Lists what's in the open drawing: ids, types, positions, texts, colours and what arrows connect, and what the user has selected.",
+            "Lists what's in the open drawing, from the back to the front: ids, types, positions, texts, colours, links and what arrows connect. Also what the user has selected, and the order of the slides if there are frames.",
             schema(json!({ "ids": id_list }), &[]), true, false),
         tool("view_drawing", "Look at the drawing",
             "Gives a picture of the drawing, or of some of its elements. Use it to check how something you drew looks.",
@@ -121,6 +141,7 @@ pub fn tools() -> Value {
                     "shape": { "type": "string", "enum": ["rectangle", "diamond", "ellipse", "sticky_note", "text"], "description": "rectangle is the default; diamond suits decisions, ellipse start and end" },
                     "background_color": { "type": "string", "description": "Hex, e.g. #a5d8ff, #b2f2bb, #ffec99, #ffc9c9, #d0bfff" },
                     "stroke_color": { "type": "string" },
+                    "link": link,
                 }), &["id", "label"]) },
                 "edges": { "type": "array", "items": schema(json!({
                     "from": { "type": "string" }, "to": { "type": "string" },
@@ -135,10 +156,21 @@ pub fn tools() -> Value {
             "Adds shapes, texts, arrows, lines, sticky notes, frames and images at positions you choose. Arrows with from and to attach to those shapes and need no positions. Shapes without a size fit their text.",
             schema(json!({ "elements": { "type": "array", "minItems": 1, "items": element } }), &["elements"]), false, false),
         tool("update_elements", "Change elements",
-            "Moves, resizes, rewrites or restyles existing elements. Only what's given changes. Attached arrows follow.",
+            "Moves, resizes, rewrites, restyles or links existing elements, and gives arrows and lines another course or other ends. Only what's given changes. Attached arrows follow.",
             schema(json!({ "elements": { "type": "array", "minItems": 1, "items": change } }), &["elements"]), false, true),
         tool("delete_elements", "Delete elements", "Deletes elements, with their labels.",
             schema(json!({ "ids": id_list }), &["ids"]), false, true),
+        tool("order_elements", "Bring to front or send to back",
+            "Changes what covers what. Labels, and what's in a frame, go along. All of them keep their order among each other.",
+            schema(json!({ "ids": id_list, "to": { "type": "string", "enum": ["front", "back", "forward", "backward"],
+                "description": "front is above everything, back is below everything, forward and backward are a single step" } }), &["ids", "to"]), false, true),
+        tool("group_elements", "Group elements", "Makes elements one group, that the user selects and moves as one. Groups among them stay, inside of the new one.",
+            schema(json!({ "ids": id_list }), &["ids"]), false, true),
+        tool("ungroup_elements", "Ungroup elements", "Takes the groups apart that these elements are in. Only the outermost group, if it has others in it.",
+            schema(json!({ "ids": id_list }), &["ids"]), false, true),
+        tool("order_slides", "Order the slides",
+            "Sets the order in which frames are presented and exported. Without it they go from top to bottom, those beside each other from left to right.",
+            schema(json!({ "ids": { "type": "array", "items": { "type": "string" }, "description": "The ids of frames, the first slide first. Those left out follow in the order they had" } }), &["ids"]), false, true),
         tool("undo", "Undo", "Takes back the last change made with these tools, if the user hasn't changed anything since.",
             schema(json!({}), &[]), false, true),
         tool("new_drawing", "New drawing", "Starts an empty drawing in a new tab. The others stay open.",
@@ -151,9 +183,9 @@ pub fn tools() -> Value {
                 "overwrite": { "type": "boolean", "description": "Replace a file that's already there. Only if the user agreed" },
             }), &[]), false, true),
         tool("export_drawing", "Export the drawing",
-            "Exports the drawing, or some of its elements, to a PDF, SVG or PNG file. The format is chosen from the file extension (.pdf, .svg, .png).",
+            "Exports the drawing, or some of its elements, to a PDF, PowerPoint, SVG or PNG file. The format is chosen from the file extension (.pdf, .pptx, .svg, .png). In a PowerPoint file each frame is a slide, with shapes and texts that can be edited there.",
             schema(json!({
-                "path": { "type": "string", "description": "A full path ending in .pdf, .svg or .png" },
+                "path": { "type": "string", "description": "A full path ending in .pdf, .pptx, .svg or .png" },
                 "overwrite": { "type": "boolean", "description": "Replace a file that's already there. Only if the user agreed" },
                 "ids": id_list,
                 "background": { "type": "boolean", "description": "Include the canvas background colour (default true)" },
@@ -162,7 +194,8 @@ pub fn tools() -> Value {
                 "scale": { "type": "number", "minimum": 0.25, "maximum": 8, "description": "For PNG and SVG: how many pixels there are for each one of the drawing (default 2)" },
                 "paper": { "type": "string", "enum": ["as_drawn", "a3", "a4", "a5", "letter", "legal", "tabloid"], "description": "For PDF: page size; as_drawn (default) fits each page tightly to the content" },
                 "landscape": { "type": "boolean", "description": "For PDF with a page size: pages are wider than high, which suits wide drawings (default false)" },
-                "each_frame": { "type": "boolean", "description": "For PDF: put each frame on its own page when frames exist, without what's outside of them (default true; set false to put everything on one page)" },
+                "each_frame": { "type": "boolean", "description": "For PDF and PowerPoint: put each frame on its own page or slide when frames exist, without what's outside of them (default true; set false to put everything on one page)" },
+                "pictures": { "type": "boolean", "description": "For PowerPoint: make each slide one picture that looks exactly like the drawing, but can't be edited (default false)" },
                 "embed_scene": { "type": "boolean", "description": "For PNG and SVG: include editable drawing data inside the file (default false)" },
             }), &["path"]), false, true),
     ])
@@ -256,11 +289,29 @@ fn ids_of(ed: &Editor, v: &Value) -> Result<Ids, String> {
     Ok(out)
 }
 
+/// The elements that are to be changed, not locked ones. A label counts as what it's on.
+fn free_ids(ed: &Editor, v: &Value) -> Result<Ids, String> {
+    let ids: Ids = ids_of(ed, v)?.into_iter().map(|i| ed.get(&i).and_then(|e| e.container_id.clone()).unwrap_or(i)).collect();
+    if ids.is_empty() {
+        return Err("ids is empty".into());
+    }
+    unlocked(ed, &ids)?;
+    Ok(ids)
+}
+
+fn unlocked(ed: &Editor, ids: &Ids) -> Result<(), String> {
+    match ids.iter().find(|i| ed.get(i).is_some_and(|e| e.locked)) {
+        Some(l) => Err(format!("\"{l}\" is locked by the user")),
+        None => Ok(()),
+    }
+}
+
 fn missing(id: &str) -> String {
     format!("There's no element \"{id}\". get_drawing lists the ids")
 }
 
 const FONTS: [(&str, i64); 3] = [("hand-drawn", 5), ("normal", 6), ("code", 8)];
+const ARROWS: [(&str, ArrowType); 3] = [("straight", ArrowType::Sharp), ("curved", ArrowType::Round), ("elbow", ArrowType::Elbow)];
 const HEADS: [(&str, (bool, bool)); 4] =
     [("end", (false, true)), ("start", (true, false)), ("both", (true, true)), ("none", (false, false))];
 
@@ -366,26 +417,47 @@ fn points_of(v: &Value) -> Result<Vec<Pt>, String> {
     all.iter().map(|p| point(p).ok_or_else(|| format!("{p} isn't an [x, y] point"))).collect()
 }
 
+/// Whether an arrow can be attached to this.
+fn holds_arrows(ed: &Editor, id: &str) -> Result<(), String> {
+    let e = ed.get(id).ok_or_else(|| missing(id))?;
+    if e.is_bindable() { Ok(()) } else { Err(format!("Arrows can't attach to \"{id}\"")) }
+}
+
+/// From a side of a shape to the one below, around the corner.
+fn loop_around(e: &Element) -> Vec<Pt> {
+    let b = shape::scene_bounds(e);
+    let c = b.center();
+    vec![[b.x2, c[1]], [b.x2 + 40.0, c[1]], [b.x2 + 40.0, b.y2 + 40.0], [c[0], b.y2 + 40.0], [c[0], b.y2]]
+}
+
+/// Only addresses that the app opens: not files or programs.
+fn set_link(ed: &mut Editor, id: &str, v: &Value) -> Result<(), String> {
+    let Some(s) = string(v, "link")? else { return Ok(()) };
+    if ed.get(id).is_some_and(|e| e.is_embed()) {
+        return Err("The address of an embedded web page can't be changed".into());
+    }
+    let link = completed(s);
+    if !link.is_empty() && (!can_open(&link) || link.contains(|c: char| c.is_whitespace() || c.is_control())) {
+        return Err(format!("\"{s}\" isn't a web or email address"));
+    }
+    ed.edit(id, |e| e.link = Some(link).filter(|l| !l.is_empty()));
+    Ok(())
+}
+
 fn add_line(ed: &mut Editor, kind: Kind, v: &Value, bends: &[Pt]) -> Result<String, String> {
     let (from, to) = (string(v, "from")?, string(v, "to")?);
     if (from.is_some() || to.is_some()) && kind != Kind::Arrow {
         return Err("Only arrows can attach to shapes with from and to".into());
     }
     for id in [from, to].into_iter().flatten() {
-        let e = ed.get(id).ok_or_else(|| missing(id))?;
-        if !e.is_bindable() {
-            return Err(format!("Arrows can't attach to \"{id}\""));
-        }
+        holds_arrows(ed, id)?;
     }
     let mut pts = points_of(v)?;
     let middle = |ed: &Editor, id: Option<&str>| id.and_then(|i| ed.get(i)).map(|e| shape::center(e));
     let start = middle(ed, from);
     let end = middle(ed, to);
     if let Some(own) = from.filter(|_| from == to).and_then(|id| ed.get(id)) {
-        // around the bottom right corner
-        let b = shape::scene_bounds(own);
-        let c = b.center();
-        pts = vec![[b.x2, c[1]], [b.x2 + 40.0, c[1]], [b.x2 + 40.0, b.y2 + 40.0], [c[0], b.y2 + 40.0], [c[0], b.y2]];
+        pts = loop_around(own);
     } else {
         // the ends given are those of the arrow; attached ones find their own place
         if pts.is_empty() {
@@ -415,8 +487,7 @@ fn add_line(ed: &mut Editor, kind: Kind, v: &Value, bends: &[Pt]) -> Result<Stri
     }
     restyle(&mut e, v)?;
     if kind == Kind::Arrow {
-        let types = [("straight", ArrowType::Sharp), ("curved", ArrowType::Round), ("elbow", ArrowType::Elbow)];
-        let t = choice(v, "arrow_type", &types)?.unwrap_or(ArrowType::Round);
+        let t = choice(v, "arrow_type", &ARROWS)?.unwrap_or(ArrowType::Round);
         set_arrow_type(&mut e, t);
         let (s, t) = choice(v, "heads", &HEADS)?.unwrap_or((false, true));
         e.start_arrowhead = s.then(|| "arrow".into());
@@ -584,7 +655,7 @@ fn add_elements(ed: &mut Editor, images: &Images, args: &Value) -> Result<(Vec<S
                 _ if pass => add_line(ed, kind, v, &[]),
                 _ => add_box(ed, kind, v),
             };
-            ids[i] = added.map_err(|e| format!("elements[{i}]: {e}"))?;
+            ids[i] = added.and_then(|id| set_link(ed, &id, v).map(|_| id)).map_err(|e| format!("elements[{i}]: {e}"))?;
         }
     }
     // frames take in what's inside of them, and are on top of it
@@ -692,7 +763,8 @@ fn create_diagram(ed: &mut Editor, args: &Value) -> Result<(Vec<String>, Value),
             o.insert("text_align".into(), json!("center"));
         }
         let kind = KINDS.iter().find(|k| k.0 == *shape).expect("checked above").1.clone();
-        let id = add_box(ed, kind, &v).map_err(|e| format!("nodes[{i}]: {e}"))?;
+        let added = add_box(ed, kind, &v).and_then(|id| set_link(ed, &id, &v).map(|_| id));
+        let id = added.map_err(|e| format!("nodes[{i}]: {e}"))?;
         ids.insert(names[i].into(), json!(id));
         all.push(id);
     }
@@ -740,8 +812,10 @@ fn update(ed: &mut Editor, v: &Value) -> Result<String, String> {
     let mut problem = Ok(());
     let size = [number(v, "width")?, number(v, "height")?];
     if size.iter().any(Option::is_some) && e.has_points() {
-        return Err("Arrows and lines can't be resized, delete them and draw new ones".into());
+        return Err("Arrows and lines can't be resized, give them other points instead".into());
     }
+    reshape(ed, &id, v)?;
+    set_link(ed, &id, v)?;
     let angle = number(v, "angle")?;
     ed.edit(&id, |e| {
         problem = restyle(e, v);
@@ -788,6 +862,143 @@ fn update(ed: &mut Editor, v: &Value) -> Result<String, String> {
     Ok(id)
 }
 
+/// Gives an arrow or line other points, ends or heads.
+fn reshape(ed: &mut Editor, id: &str, v: &Value) -> Result<(), String> {
+    let given = |k: &str| !v[k].is_null();
+    let own = ["from", "to", "arrow_type", "heads"].into_iter().find(|k| given(k));
+    if own.is_none() && !given("points") {
+        return Ok(());
+    }
+    let e = ed.get(id).ok_or_else(|| missing(id))?.clone();
+    match own {
+        Some(k) if e.kind != Kind::Arrow => return Err(format!("Only arrows have {k}")),
+        _ if !e.is_linear() => return Err("Only arrows and lines can get other points".into()),
+        _ => {}
+    }
+    if given("points") && (given("x") || given("y") || given("angle")) {
+        return Err("Give either points, or x, y and angle".into());
+    }
+    if let Some((s, t)) = choice(v, "heads", &HEADS)? {
+        // those of another form stay
+        ed.edit(id, |e| {
+            for (on, head) in [(s, &mut e.start_arrowhead), (t, &mut e.end_arrowhead)] {
+                *head = on.then(|| head.take().unwrap_or("arrow".into()));
+            }
+        });
+    }
+    let form = choice(v, "arrow_type", &ARROWS)?.filter(|t| *t != arrow_type(&e));
+    if !given("points") && !given("from") && !given("to") && form.is_none() {
+        return Ok(());
+    }
+    let end = |k: &str, now: &Option<Binding>| match string(v, k)? {
+        None => Ok(now.as_ref().map(|b| b.element_id.clone())),
+        Some("") => Ok(None),
+        Some(s) => holds_arrows(ed, s).map(|_| Some(s.to_string())),
+    };
+    let was = (e.start_binding.as_ref().map(|b| &b.element_id), e.end_binding.as_ref().map(|b| &b.element_id));
+    let (from, to) = (end("from", &e.start_binding)?, end("to", &e.end_binding)?);
+    let new = (given("from") && from.is_some(), given("to") && to.is_some());
+    let around = |a: Option<&String>, b: Option<&String>| a.is_some() && a == b;
+    let circles = around(from.as_ref(), to.as_ref());
+
+    let mut pts = points_of(v)?;
+    if !given("points") {
+        pts = global_points(&e);
+        // the bends were for where it went before
+        if new.0 || new.1 || e.is_elbow() && form.is_some() {
+            pts = vec![pts[0], pts[pts.len() - 1]];
+        }
+    }
+    let last = pts.len().max(1) - 1;
+    if let Some(s) = from.as_ref().and_then(|i| ed.get(i)).filter(|_| circles && !given("points")) {
+        pts = loop_around(s);
+    } else if last > 0 {
+        for (id, new, i) in [(&from, new.0, 0), (&to, new.1, last)] {
+            if let Some(s) = id.as_ref().filter(|_| new).and_then(|i| ed.get(i)) {
+                pts[i] = shape::center(s);
+            }
+        }
+    }
+    if pts.len() < 2 || pts.iter().all(|p| *p == pts[0]) {
+        return Err("At least two different points are needed".into());
+    }
+    for (k, start) in [("from", true), ("to", false)] {
+        if given(k) {
+            ed.bind(id, start, None);
+        }
+    }
+    ed.edit(id, |e| {
+        set_global_points(e, &pts);
+        if form.is_some() || e.is_elbow() {
+            set_arrow_type(e, form.unwrap_or(ArrowType::Elbow));
+        }
+    });
+    // an end that stays is aimed anew if the arrow leaves it by another side
+    let both = (new.0 || new.1) && (circles || around(was.0, was.1) || form.unwrap_or(arrow_type(&e)) == ArrowType::Elbow);
+    // and so is one that was an elbow's: that's a point beside the shape, which goes off when the shape is resized
+    let was_elbow = |b: &Option<Binding>| e.is_elbow() && form.is_some() && b.as_ref().is_some_and(|b| b.mode != "inside");
+    let (start, end) = (new.0 || both || was_elbow(&e.start_binding), new.1 || both || was_elbow(&e.end_binding));
+    ed.connect(id, from.as_deref().filter(|_| start), to.as_deref().filter(|_| end));
+    let Some(e) = ed.get(id).cloned() else { return Ok(()) };
+    // it would be there, but nobody could see it
+    if (given("from") || given("to")) && global_points(&e).windows(2).all(|p| dist(p[0], p[1]) < 1.0) {
+        return Err("The arrow would have no length, because its other end is at that shape already. Give points too, or move one of them".into());
+    }
+    ed.place_in_frame(id, shape::scene_bounds(&e).center());
+    Ok(())
+}
+
+fn order_elements(ed: &mut Editor, args: &Value) -> Result<(Vec<String>, Value), String> {
+    let ways = [("front", Order::Front), ("back", Order::Back), ("forward", Order::Forward), ("backward", Order::Backward)];
+    let to = choice(args, "to", &ways)?.ok_or("to is missing")?;
+    ed.selected = free_ids(ed, args)?;
+    ed.reorder(to);
+    let order: Vec<&String> = ed.elements().iter().filter(|e| e.container_id.is_none()).map(|e| &e.id).collect();
+    let v = json!({ "back_to_front": order.iter().take(MANY).collect::<Vec<_>>() });
+    Ok((vec![], v))
+}
+
+fn group_elements(ed: &mut Editor, args: &Value, apart: bool) -> Result<(Vec<String>, Value), String> {
+    let ids = free_ids(ed, args)?;
+    // groups are only taken as a whole
+    let all: Ids = ids.iter().flat_map(|i| ed.whole_group(i)).map(|i| ed.get(&i).and_then(|e| e.container_id.clone()).unwrap_or(i)).collect();
+    unlocked(ed, &all)?;
+    if apart && ids.iter().all(|i| ed.get(i).is_none_or(|e| e.group_ids.is_empty())) {
+        return Err("None of these are in a group".into());
+    }
+    ed.selected = all.clone();
+    if apart {
+        ed.ungroup();
+    } else if all.len() < 2 {
+        return Err("At least two elements are needed for a group".into());
+    } else if !ed.can_group() {
+        return Err("These are one group already, or a frame with what's in it".into());
+    } else {
+        ed.group_selected();
+    }
+    let mut all: Vec<String> = all.into_iter().collect();
+    all.sort();
+    let v = json!({ (if apart { "ungrouped" } else { "grouped" }): all });
+    Ok((vec![], v))
+}
+
+fn order_slides(ed: &mut Editor, args: &Value) -> Result<(Vec<String>, Value), String> {
+    free_ids(ed, args)?;
+    let now = present::slides(ed.elements());
+    let mut order: Vec<usize> = vec![];
+    for id in list(args, "ids")?.iter().filter_map(Value::as_str) {
+        let i = now.iter().position(|f| f.id == id).ok_or_else(|| format!("\"{id}\" isn't a frame"))?;
+        if order.contains(&i) {
+            return Err(format!("\"{id}\" is there twice"));
+        }
+        order.push(i);
+    }
+    order.extend((0..now.len()).filter(|i| !order.contains(i)).collect::<Vec<_>>());
+    present::put_in_order(ed, &now, &order);
+    let v = json!({ "slides": present::slides(ed.elements()).iter().map(|f| &f.id).collect::<Vec<_>>() });
+    Ok((vec![], v))
+}
+
 // ------------------------------------------------------------------- reading
 
 fn describe(ed: &Editor, e: &Element) -> Value {
@@ -815,6 +1026,7 @@ fn describe(ed: &Editor, e: &Element) -> Value {
         put("from", json!(e.start_binding.as_ref().map(|b| &b.element_id)));
         put("to", json!(e.end_binding.as_ref().map(|b| &b.element_id)));
         let heads = (e.start_arrowhead.is_some(), e.end_arrowhead.is_some());
+        put("arrow_type", json!(ARROWS.iter().find(|t| t.1 == arrow_type(e)).map(|t| t.0).filter(|t| *t != "curved")));
         put("heads", json!(HEADS.iter().find(|h| h.1 == heads).map(|h| h.0).filter(|h| *h != "end")));
     }
     put("stroke_color", json!(Some(&e.stroke_color).filter(|c| *c != "#1e1e1e")));
@@ -875,7 +1087,8 @@ impl App {
         match tool {
             "get_drawing" => self.describe_drawing(args),
             "view_drawing" => self.picture(args),
-            "create_diagram" | "add_elements" | "update_elements" | "delete_elements" => {
+            "create_diagram" | "add_elements" | "update_elements" | "delete_elements" | "order_elements" | "group_elements"
+            | "ungroup_elements" | "order_slides" => {
                 self.ed.commit();
                 let before = (self.ed.scene.elements.clone(), self.ed.selected.clone(), self.ed.scene.files.clone());
                 // not in whatever colours the user has at the moment
@@ -885,10 +1098,12 @@ impl App {
                     "create_diagram" => create_diagram(&mut self.ed, args),
                     "add_elements" => add_elements(&mut self.ed, &self.canvas.images, args),
                     "update_elements" => update_elements(&mut self.ed, args),
+                    "order_elements" => order_elements(&mut self.ed, args),
+                    "group_elements" => group_elements(&mut self.ed, args, false),
+                    "ungroup_elements" => group_elements(&mut self.ed, args, true),
+                    "order_slides" => order_slides(&mut self.ed, args),
                     _ => ids_of(&self.ed, args).and_then(|ids| {
-                        if let Some(l) = ids.iter().find(|i| self.ed.get(i).is_some_and(|e| e.locked)) {
-                            return Err(format!("\"{l}\" is locked by the user"));
-                        }
+                        unlocked(&self.ed, &ids)?;
                         self.ed.delete(&ids);
                         Ok((vec![], json!({ "deleted": ids.len() })))
                     }),
@@ -904,6 +1119,10 @@ impl App {
                     }
                 };
                 self.ed.selected = before.1.into_iter().filter(|i| self.ed.get(i).is_some()).collect();
+                if tool == "group_elements" {
+                    // what's now one is selected as one
+                    self.ed.selected = self.ed.selected.iter().flat_map(|i| self.ed.group_of(i)).collect();
+                }
                 self.ed.commit();
                 self.home.open &= self.ed.elements().is_empty();
                 self.agent_left = Some(self.ed.scene.elements.clone());
@@ -978,6 +1197,10 @@ impl App {
             "selected": self.ed.selected,
             "elements": all.iter().take(MANY).map(|e| describe(&self.ed, e)).collect::<Vec<_>>(),
         });
+        let slides = self.slides();
+        if !slides.is_empty() {
+            v["slides"] = slides.iter().map(|f| json!(f.id)).collect();
+        }
         if self.at_home() {
             v["note"] = json!("No drawing is open yet. Whatever you add starts a new one");
         }
@@ -1032,8 +1255,9 @@ impl App {
         let landscape = flag(args, "landscape")?.unwrap_or(defaults.landscape);
         let each_frame = flag(args, "each_frame")?.unwrap_or(defaults.each_frame);
         let embed_scene = flag(args, "embed_scene")?.unwrap_or(defaults.drawing);
-        if format == ExportFormat::Pdf && embed_scene {
-            return Err("PDF files can't include drawing data, only PNG and SVG can".into());
+        let pictures = flag(args, "pictures")?.unwrap_or(defaults.pictures);
+        if matches!(format, ExportFormat::Pdf | ExportFormat::PowerPoint) && embed_scene {
+            return Err("PDF and PowerPoint files can't include drawing data, only PNG and SVG can".into());
         }
         let ids = ids_of(&self.ed, args)?;
         let elements = if ids.is_empty() {
@@ -1052,8 +1276,8 @@ impl App {
             each_frame,
             paper,
             landscape,
+            pictures,
             drawing: embed_scene,
-            ..defaults
         };
         let scene = Scene {
             elements,
@@ -1062,7 +1286,7 @@ impl App {
         };
         let mut left_out = 0;
         let (bytes, pages) = match format {
-            ExportFormat::Pdf => {
+            ExportFormat::Pdf | ExportFormat::PowerPoint => {
                 let cx = raster::Context {
                     dark: s.dark,
                     canvas: scene.background(),
@@ -1075,7 +1299,11 @@ impl App {
                 let shown: Ids = pages.iter().flat_map(|p| p.elements.iter().map(|e| e.id.clone())).collect();
                 let counts = |e: &&Arc<Element>| e.kind != Kind::Frame && e.container_id.is_none() && !shown.contains(&e.id);
                 left_out = scene.elements.iter().filter(counts).count();
-                (pdf::pdf(&pages, &name, s.page_size(), s.background, &cx), Some(count))
+                let bytes = match format {
+                    ExportFormat::PowerPoint => pptx::pptx(&pages, s.background, s.pictures, &cx)?,
+                    _ => pdf::pdf(&pages, &name, s.page_size(), s.background, &cx),
+                };
+                (bytes, Some(count))
             }
             ExportFormat::Svg => {
                 let drawing = s.drawing.then(|| scene.to_file());
@@ -1088,8 +1316,12 @@ impl App {
                 (bytes, None)
             }
         };
-        crate::app::write_file(&path, &bytes)
-            .map_err(|e| format!("{} can't be written: {}", path.display(), crate::app::reason(&path, &e)))?;
+        crate::app::write_file(&path, &bytes).map_err(|e| {
+            // Windows says no more than that access is denied, or that it's being used
+            let used = cfg!(windows) && path.exists() && matches!(e.raw_os_error(), Some(5 | 32));
+            let hint = if used { ". It may be open in another program, such as PowerPoint; ask the user to close it there" } else { "" };
+            format!("{} can't be written: {}{hint}", path.display(), crate::app::reason(&path, &e))
+        })?;
         self.say(ctx, fill("toast.fileSavedToFilename", "Saved {filename}", &[("filename", &crate::app::file_name(&path))]));
         let mut out = json!({
             "exported": path,
@@ -1097,11 +1329,11 @@ impl App {
             "bytes": bytes.len(),
         });
         if let Some(n) = pages {
-            out["pages"] = json!(n);
+            out[if format == ExportFormat::PowerPoint { "slides" } else { "pages" }] = json!(n);
         }
         if left_out > 0 {
             out["left_out"] = json!(left_out);
-            out["note"] = json!("Elements outside of the frames aren't in the PDF. Tell the user, \
+            out["note"] = json!("Elements outside of the frames aren't in the file. Tell the user, \
 or use each_frame: false to have everything on one page");
         }
         Ok(out)
@@ -1111,6 +1343,7 @@ or use each_frame: false to have everything on one page");
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExportFormat {
     Pdf,
+    PowerPoint,
     Svg,
     Png,
 }
@@ -1119,6 +1352,7 @@ impl ExportFormat {
     fn name(self) -> &'static str {
         match self {
             ExportFormat::Pdf => "pdf",
+            ExportFormat::PowerPoint => "pptx",
             ExportFormat::Svg => "svg",
             ExportFormat::Png => "png",
         }
@@ -1141,12 +1375,14 @@ fn export_path(args: &Value) -> Result<(PathBuf, ExportFormat), String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
     let format = if ext.eq_ignore_ascii_case("pdf") {
         ExportFormat::Pdf
+    } else if ext.eq_ignore_ascii_case("pptx") {
+        ExportFormat::PowerPoint
     } else if ext.eq_ignore_ascii_case("svg") {
         ExportFormat::Svg
     } else if ext.eq_ignore_ascii_case("png") {
         ExportFormat::Png
     } else {
-        return Err("Only .pdf, .svg and .png files can be exported".into());
+        return Err("Only .pdf, .pptx, .svg and .png files can be exported".into());
     };
     Ok((path, format))
 }
@@ -1168,6 +1404,17 @@ fn local_path(p: &str) -> Result<PathBuf, String> {
     // reaching for another computer could give away the user's sign-in. On Linux a path can't do that
     if cfg!(windows) && !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_))) {
         return Err("Only files on this computer's drives can be used".into());
+    }
+    // that would be hidden in another file
+    if cfg!(windows) && path.components().skip(1).any(|c| c.as_os_str().to_string_lossy().contains(':')) {
+        return Err("A file's name can't have a colon in it".into());
+    }
+    // PowerPoint and others don't open files with the names of old devices
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_uppercase();
+    let first = name.split('.').next().unwrap_or_default().trim_end();
+    let port = first.strip_prefix("COM").or(first.strip_prefix("LPT")).is_some_and(|n| n.len() == 1 && n != "0" && n.parse::<u8>().is_ok());
+    if cfg!(windows) && (port || ["CON", "PRN", "AUX", "NUL"].contains(&first)) {
+        return Err(format!("Windows keeps the name \"{first}\" for itself, take another one"));
     }
     Ok(path.into())
 }

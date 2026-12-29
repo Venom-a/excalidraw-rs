@@ -21,6 +21,10 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 const LONG: f64 = 12_192_000.0;
 /// The shortest a side may be.
 const SHORT: f64 = 914_400.0;
+/// The widest a line may be.
+const THICK: i64 = 20_116_800;
+/// PowerPoint opens nothing with a number from 2^31 on in it. This leaves some room for lines.
+const FAR: f64 = (1u64 << 30) as f64;
 /// Units in a point.
 const POINT: f64 = 12700.0;
 /// How many pixels the longer side of a slide has as a picture: sharp on large screens too.
@@ -87,7 +91,7 @@ fn color(c: Rgba, opacity: f64) -> String {
     format!("<a:solidFill><a:srgbClr val=\"{:02X}{:02X}{:02X}\">{alpha}</a:srgbClr></a:solidFill>", c.0, c.1, c.2)
 }
 
-/// Without the characters XML can't have.
+/// A line of text, which has no other breaks.
 fn xml_text(s: &str) -> String {
     escape(&s.chars().filter(|c| *c >= ' ' || *c == '\t').collect::<String>())
 }
@@ -270,7 +274,7 @@ impl Slide<'_, '_> {
                 let [d, s] = [d[0] + width, d[1] - width].map(|v| (v / width * 1e5) as i64);
                 format!("<a:custDash><a:ds d=\"{d}\" sp=\"{s}\"/></a:custDash>")
             });
-            format!("<a:ln w=\"{}\" cap=\"rnd\">{}{dash}<a:round/></a:ln>", self.units(width), color(c, opacity))
+            format!("<a:ln w=\"{}\" cap=\"rnd\">{}{dash}<a:round/></a:ln>", self.units(width).min(THICK), color(c, opacity))
         });
         // where arrows can be attached
         let sites = if holds_text(e) {
@@ -420,6 +424,14 @@ impl Slide<'_, '_> {
         format!("<p:grpSp><p:nvGrpSpPr>{name}<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr>{place}</p:grpSpPr>{shapes}</p:grpSp>")
     }
 
+    /// Whether a shape is too large for PowerPoint, as one that reaches far over a small frame.
+    fn too_large(&self) -> bool {
+        let from = [self.page.bounds.x1, self.page.bounds.y1];
+        self.page.elements.iter().map(|e| shape::unrotated_bounds(e)).any(|b| {
+            [b.x1 - from[0], b.x2 - from[0], b.y1 - from[1], b.y2 - from[1], b.width(), b.height()].iter().any(|v| v.abs() * self.k > FAR)
+        })
+    }
+
     /// All of the slide as one picture. Who can't see it hears its texts.
     fn picture(&mut self) -> Result<String, String> {
         let page = self.page;
@@ -506,7 +518,7 @@ pub fn pptx(pages: &[Page], background: bool, pictures: bool, cx: &Context) -> R
         let k = (w / pw).min(h / ph);
         let at = [(w - pw * k) / 2.0, (h - ph * k) / 2.0];
         let mut s = Slide { page, files: &mut files, cx, k, at, id: 1, used: vec![] };
-        let shapes = if pictures { s.picture()? } else { s.all() };
+        let shapes = if pictures || s.too_large() { s.picture()? } else { s.all() };
         let bg = if background {
             let c = color(color::resolve(cx.canvas, cx.dark), 1.0);
             format!("<p:bg><p:bgPr>{c}<a:effectLst/></p:bgPr></p:bg>")

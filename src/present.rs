@@ -3,7 +3,7 @@
 
 use crate::app::{App, Tool};
 use crate::color;
-use crate::editor::{Ids, same_elements};
+use crate::editor::{Editor, Ids, same_elements};
 use crate::geom::*;
 use crate::icons;
 use crate::keys::Action;
@@ -122,6 +122,15 @@ pub fn slides(elements: &[Arc<Element>]) -> Vec<Arc<Element>> {
         (None, None) => Ordering::Equal,
     });
     all
+}
+
+/// Gives slides their places, `order` being which one comes first and so on.
+pub fn put_in_order(ed: &mut Editor, slides: &[Arc<Element>], order: &[usize]) {
+    for (n, i) in order.iter().enumerate() {
+        if place(&slides[*i]) != Some((n + 1) as f64) {
+            ed.edit(&slides[*i].id, |e| set_place(e, n + 1));
+        }
+    }
 }
 
 /// What's on a slide: all that's in the frame, or lies in it without being in another one.
@@ -550,11 +559,7 @@ impl App {
         if order.is_sorted() {
             return;
         }
-        for (n, i) in order.iter().enumerate() {
-            if place(&slides[*i]) != Some((n + 1) as f64) {
-                self.ed.edit(&slides[*i].id, |e| set_place(e, n + 1));
-            }
-        }
+        put_in_order(&mut self.ed, slides, order);
     }
 
     fn go_to_slide(&mut self, f: &Element) {

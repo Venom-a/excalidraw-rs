@@ -172,8 +172,10 @@ pub fn shown_part(crop: &Option<Crop>) -> [f64; 4] {
     }
 }
 
+/// For XML, without the characters it can't have: a program wouldn't open the file at all.
 pub fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+    let fits = |c: &char| !matches!(c, '\0'..='\x08' | '\x0b' | '\x0c' | '\x0e'..='\x1f' | '\u{fffe}' | '\u{ffff}');
+    s.chars().filter(fits).collect::<String>().replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 pub fn svg(

@@ -1,7 +1,7 @@
 //! Links on elements, as in the original: a small icon at the corner opens one, and a box above
 //! the element shows and changes it.
 
-use crate::app::{App, Tool, is_web, web_address};
+use crate::app::{App, Tool, is_web, web_address, web_host};
 use crate::color;
 use crate::geom::*;
 use crate::icons;
@@ -40,12 +40,12 @@ pub fn completed(s: &str) -> String {
 }
 
 fn is_mail(link: &str) -> bool {
-    link.starts_with("mailto:") && !link.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"')
+    link.strip_prefix("mailto:").is_some_and(|to| !to.is_empty()) && !link.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"')
 }
 
 /// Files can come from anywhere: programs and the like are never started.
 pub fn can_open(link: &str) -> bool {
-    is_web(link) || is_mail(link)
+    is_web(link) && web_host(link).is_some() || is_mail(link)
 }
 
 pub fn link_of(e: &Element) -> Option<&str> {
@@ -288,6 +288,15 @@ mod tests {
             ("C:\\Windows\\System32\\calc.exe", "C:\\Windows\\System32\\calc.exe", false),
             ("file:///C:/Windows/System32/calc.exe", "file:///C:/Windows/System32/calc.exe", false),
             ("javascript:alert(1)", "javascript:alert(1)", false),
+            ("HTTPS://Example.com/A", "https://Example.com/A", true),
+            ("https://intranet/x", "https://intranet/x", true),
+            ("http://127.0.0.1:8080", "http://127.0.0.1:8080", true),
+            ("http://[::1]:8080/x", "http://[::1]:8080/x", true),
+            ("https://münchen.de", "https://münchen.de", true),
+            ("https://", "https://", false),
+            ("mailto:", "mailto:", false),
+            ("\\\\server\\share\\x.exe", "\\\\server\\share\\x.exe", false),
+            ("mailto:a@b.com\"&calc", "mailto:a@b.com\"&calc", false),
             ("", "", false),
         ] {
             assert_eq!((&*completed(typed), can_open(&completed(typed))), (link, opens), "{typed}");
