@@ -32,13 +32,21 @@ jobs:
           retention-days: 3
 
   app:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
-      - run: cargo clippy --locked --all-targets -- -D warnings
       - run: macos/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-${{ matrix.os }}
+          path: target/dist/*.zip
+          retention-days: 7
       - name: The AI apps' end answers
         run: |
           ask='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
@@ -53,6 +61,8 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: success() || failure()
         with:
-          name: window
+          name: window-${{ matrix.os }}
           path: shots
           retention-days: 3
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        if: matrix.os == 'macos-latest'
